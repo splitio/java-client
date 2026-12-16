@@ -41,6 +41,8 @@ public class SplitClientConfig {
     public static final String AUTH_ENDPOINT = "https://auth.split.io/api/v2/auth";
     public static final String STREAMING_ENDPOINT = "https://streaming.split.io/sse";
     public static final String TELEMETRY_ENDPOINT = "https://telemetry.split.io/api/v1";
+    public static final String LARGE_SEGMENTS_ENGINE_MEMORY = "memory";
+    public static final long LARGE_SEGMENTS_DEFAULT_MEMORY_MAX_KEYS = 5_000_000L;
 
     public static class HttpScheme {
         private HttpScheme() {
@@ -78,6 +80,11 @@ public class SplitClientConfig {
     private final String _segmentDirectory;
     private final IntegrationsConfig _integrationsConfig;
     private final boolean _streamingEnabled;
+    private final boolean _largeSegmentsEnabled;
+    private final String _largeSegmentsEngine;
+    private final long _largeSegmentsMemoryMaxKeys;
+    private final int _largeSegmentsMaxConcurrentSyncs;
+    private final int _largeSegmentsMaxConcurrentFetches;
     private final int _authRetryBackoffBase;
     private final int _streamingReconnectBackoffBase;
     private final String _authServiceURL;
@@ -147,6 +154,11 @@ public class SplitClientConfig {
                               String segmentDirectory,
                               IntegrationsConfig integrationsConfig,
                               boolean streamingEnabled,
+                              boolean largeSegmentsEnabled,
+                              String largeSegmentsEngine,
+                              long largeSegmentsMemoryMaxKeys,
+                              int largeSegmentsMaxConcurrentSyncs,
+                              int largeSegmentsMaxConcurrentFetches,
                               int authRetryBackoffBase,
                               int streamingReconnectBackoffBase,
                               String authServiceURL,
@@ -202,6 +214,11 @@ public class SplitClientConfig {
         _segmentDirectory = segmentDirectory;
         _integrationsConfig = integrationsConfig;
         _streamingEnabled = streamingEnabled;
+        _largeSegmentsEnabled = largeSegmentsEnabled;
+        _largeSegmentsEngine = largeSegmentsEngine;
+        _largeSegmentsMemoryMaxKeys = largeSegmentsMemoryMaxKeys;
+        _largeSegmentsMaxConcurrentSyncs = largeSegmentsMaxConcurrentSyncs;
+        _largeSegmentsMaxConcurrentFetches = largeSegmentsMaxConcurrentFetches;
         _authRetryBackoffBase = authRetryBackoffBase;
         _streamingReconnectBackoffBase = streamingReconnectBackoffBase;
         _authServiceURL = authServiceURL;
@@ -368,6 +385,29 @@ public class SplitClientConfig {
         return _streamingEnabled;
     }
 
+    public boolean largeSegmentsEnabled() {
+        return _largeSegmentsEnabled;
+    }
+
+    /**
+     * @return the configured large segments engine, or null when none was selected.
+     */
+    public String largeSegmentsEngine() {
+        return _largeSegmentsEngine;
+    }
+
+    public long largeSegmentsMemoryMaxKeys() {
+        return _largeSegmentsMemoryMaxKeys;
+    }
+
+    public int largeSegmentsMaxConcurrentSyncs() {
+        return _largeSegmentsMaxConcurrentSyncs;
+    }
+
+    public int largeSegmentsMaxConcurrentFetches() {
+        return _largeSegmentsMaxConcurrentFetches;
+    }
+
     public int authRetryBackoffBase() {
         return _authRetryBackoffBase;
     }
@@ -481,6 +521,11 @@ public class SplitClientConfig {
         private String _segmentDirectory = null;
         private IntegrationsConfig _integrationsConfig = null;
         private boolean _streamingEnabled = true;
+        private boolean _largeSegmentsEnabled = true;
+        private String _largeSegmentsEngine = null;
+        private long _largeSegmentsMemoryMaxKeys = LARGE_SEGMENTS_DEFAULT_MEMORY_MAX_KEYS;
+        private int _largeSegmentsMaxConcurrentSyncs = 2;
+        private int _largeSegmentsMaxConcurrentFetches = 5;
         private int _authRetryBackoffBase = 1;
         private int _streamingReconnectBackoffBase = 1;
         private String _authServiceURL = AUTH_ENDPOINT;
@@ -898,6 +943,58 @@ public class SplitClientConfig {
         }
 
         /**
+         * Enables or disables large segments support. Default is true.
+         * Large segments are only evaluated once an engine is selected with {@link #largeSegmentsEngine(String)}.
+         * @param largeSegmentsEnabled
+         * @return this builder
+         */
+        public Builder largeSegmentsEnabled(boolean largeSegmentsEnabled) {
+            _largeSegmentsEnabled = largeSegmentsEnabled;
+            return this;
+        }
+
+        /**
+         * Selects the large segments storage engine. Unset by default: the SDK never picks an engine
+         * automatically. The only accepted value is "memory"; any other value makes build() fail.
+         * @param largeSegmentsEngine
+         * @return this builder
+         */
+        public Builder largeSegmentsEngine(String largeSegmentsEngine) {
+            _largeSegmentsEngine = largeSegmentsEngine;
+            return this;
+        }
+
+        /**
+         * Maximum number of keys, across all large segments, held by the in-memory engine. Default is 5,000,000.
+         * @param largeSegmentsMemoryMaxKeys
+         * @return this builder
+         */
+        public Builder largeSegmentsMemoryMaxKeys(long largeSegmentsMemoryMaxKeys) {
+            _largeSegmentsMemoryMaxKeys = largeSegmentsMemoryMaxKeys;
+            return this;
+        }
+
+        /**
+         * Maximum number of large segment syncs (verify, download, build) running at once. Default is 2.
+         * @param largeSegmentsMaxConcurrentSyncs
+         * @return this builder
+         */
+        public Builder largeSegmentsMaxConcurrentSyncs(int largeSegmentsMaxConcurrentSyncs) {
+            _largeSegmentsMaxConcurrentSyncs = largeSegmentsMaxConcurrentSyncs;
+            return this;
+        }
+
+        /**
+         * Maximum number of large segment definition fetches running at once. Default is 5.
+         * @param largeSegmentsMaxConcurrentFetches
+         * @return this builder
+         */
+        public Builder largeSegmentsMaxConcurrentFetches(int largeSegmentsMaxConcurrentFetches) {
+            _largeSegmentsMaxConcurrentFetches = largeSegmentsMaxConcurrentFetches;
+            return this;
+        }
+
+        /**
          * Set if refresh is enabled or not for localhost mode. Default is false.
          * @param localhostRefreshEnable
          * @return
@@ -1200,6 +1297,13 @@ public class SplitClientConfig {
             _fallbackTreatments = new FallbackTreatmentsConfiguration(processedGlobalFallbackTreatment, processedByFlagFallbackTreatment);
         }
 
+        private void verifyLargeSegments() {
+            if (_largeSegmentsEngine != null && !LARGE_SEGMENTS_ENGINE_MEMORY.equals(_largeSegmentsEngine)) {
+                throw new IllegalArgumentException("largeSegmentsEngine must be unset or \"" + LARGE_SEGMENTS_ENGINE_MEMORY
+                        + "\": " + _largeSegmentsEngine);
+            }
+        }
+
         public SplitClientConfig build() {
 
             verifyRates();
@@ -1215,6 +1319,8 @@ public class SplitClientConfig {
             verifyProxy();
 
             verifyFallbackTreatments();
+
+            verifyLargeSegments();
 
             if (_numThreadsForSegmentFetch <= 0) {
                 throw new IllegalArgumentException("Number of threads for fetching segments MUST be greater than zero");
@@ -1252,6 +1358,11 @@ public class SplitClientConfig {
                     _segmentDirectory,
                     _integrationsConfig,
                     _streamingEnabled,
+                    _largeSegmentsEnabled,
+                    _largeSegmentsEngine,
+                    _largeSegmentsMemoryMaxKeys,
+                    _largeSegmentsMaxConcurrentSyncs,
+                    _largeSegmentsMaxConcurrentFetches,
                     _authRetryBackoffBase,
                     _streamingReconnectBackoffBase,
                     _authServiceURL,

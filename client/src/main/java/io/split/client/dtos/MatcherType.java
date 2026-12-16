@@ -40,5 +40,8 @@ public enum MatcherType {
     BETWEEN_SEMVER,
 
     /* Rule based segment */
-    IN_RULE_BASED_SEGMENT
+    IN_RULE_BASED_SEGMENT,
+
+    /* Large segment */
+    IN_LARGE_SEGMENT
 }

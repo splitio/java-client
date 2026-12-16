@@ -103,6 +103,12 @@ public class RuleBasedSegmentCacheInMemoryImp implements RuleBasedSegmentCache {
     }
 
     @Override
+    public Set<String> getLargeSegments() {
+        return _concurrentMap.values().stream()
+                .flatMap(parsedRuleBasedSegment -> parsedRuleBasedSegment.getLargeSegmentsNames().stream()).collect(Collectors.toSet());
+    }
+
+    @Override
     public boolean contains(Set<String> ruleBasedSegmentNames) {
         return _concurrentMap.keySet().containsAll(ruleBasedSegmentNames);
     }

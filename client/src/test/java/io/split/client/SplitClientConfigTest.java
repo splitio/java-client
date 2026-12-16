@@ -384,4 +384,55 @@ public class SplitClientConfigTest {
         Assert.assertEquals("on", config.fallbackTreatments().getGlobalFallbackTreatment().getTreatment());
         Assert.assertEquals("off", config.fallbackTreatments().getByFlagFallbackTreatment().get("flag").getTreatment());
     }
+
+    // CFG-001
+    @Test
+    public void largeSegmentsDefaults() {
+        SplitClientConfig config = SplitClientConfig.builder().build();
+
+        Assert.assertTrue(config.largeSegmentsEnabled());
+        Assert.assertNull(config.largeSegmentsEngine());
+        Assert.assertEquals(5_000_000L, config.largeSegmentsMemoryMaxKeys());
+        Assert.assertEquals(2, config.largeSegmentsMaxConcurrentSyncs());
+        Assert.assertEquals(5, config.largeSegmentsMaxConcurrentFetches());
+    }
+
+    // CFG-002
+    @Test
+    public void largeSegmentsOptionsAreApplied() {
+        SplitClientConfig config = SplitClientConfig.builder()
+                .largeSegmentsEnabled(false)
+                .largeSegmentsEngine("memory")
+                .largeSegmentsMemoryMaxKeys(1000L)
+                .largeSegmentsMaxConcurrentSyncs(3)
+                .largeSegmentsMaxConcurrentFetches(7)
+                .build();
+
+        Assert.assertFalse(config.largeSegmentsEnabled());
+        Assert.assertEquals("memory", config.largeSegmentsEngine());
+        Assert.assertEquals(1000L, config.largeSegmentsMemoryMaxKeys());
+        Assert.assertEquals(3, config.largeSegmentsMaxConcurrentSyncs());
+        Assert.assertEquals(7, config.largeSegmentsMaxConcurrentFetches());
+    }
+
+    // CFG-003: anything but exactly "memory" is a config error, with no fallback to memory.
+    @Test
+    public void largeSegmentsUnsupportedEngineFailsBuild() {
+        for (String engine : new String[]{"sqlite", "lmdb", "", "Memory", " memory"}) {
+            try {
+                SplitClientConfig.builder().largeSegmentsEngine(engine).build();
+                Assert.fail("expected IllegalArgumentException for engine '" + engine + "'");
+            } catch (IllegalArgumentException expected) {
+                Assert.assertTrue(expected.getMessage().contains("largeSegmentsEngine"));
+            }
+        }
+    }
+
+    // CFG-004: an unset engine is valid and is never replaced by memory.
+    @Test
+    public void largeSegmentsEngineStaysUnsetWhenNotConfigured() {
+        SplitClientConfig config = SplitClientConfig.builder().largeSegmentsEnabled(true).build();
+
+        Assert.assertNull(config.largeSegmentsEngine());
+    }
 }

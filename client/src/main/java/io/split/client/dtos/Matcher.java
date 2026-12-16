@@ -10,6 +10,7 @@ public class Matcher {
     public MatcherType matcherType;
     public boolean negate;
     public UserDefinedSegmentMatcherData userDefinedSegmentMatcherData;
+    public UserDefinedLargeSegmentMatcherData userDefinedLargeSegmentMatcherData;
     public WhitelistMatcherData whitelistMatcherData;
     public UnaryNumericMatcherData unaryNumericMatcherData;
     public BetweenMatcherData betweenMatcherData;

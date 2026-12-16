@@ -2,6 +2,7 @@ package io.split.engine.experiments;
 
 import com.google.common.collect.ImmutableList;
 import io.split.engine.matchers.AttributeMatcher;
+import io.split.engine.matchers.LargeSegmentMatcher;
 import io.split.engine.matchers.PrerequisitesMatcher;
 import io.split.engine.matchers.RuleBasedSegmentMatcher;
 import io.split.engine.matchers.UserDefinedSegmentMatcher;
@@ -259,6 +260,15 @@ public class ParsedSplit {
                 .collect(Collectors.toSet());
     }
 
+    public Set<String> getLargeSegmentsNames() {
+        return parsedConditions().stream()
+                .flatMap(parsedCondition -> parsedCondition.matcher().attributeMatchers().stream())
+                .filter(ParsedSplit::isLargeSegmentMatcher)
+                .map(ParsedSplit::asLargeSegmentMatcherForEach)
+                .map(LargeSegmentMatcher::getLargeSegmentName)
+                .collect(Collectors.toSet());
+    }
+
     public Set<String> getRuleBasedSegmentsNames() {
         return parsedConditions().stream()
                 .flatMap(parsedCondition -> parsedCondition.matcher().attributeMatchers().stream())
@@ -274,6 +284,14 @@ public class ParsedSplit {
 
     private static UserDefinedSegmentMatcher asSegmentMatcherForEach(AttributeMatcher attributeMatcher) {
         return (UserDefinedSegmentMatcher) ((AttributeMatcher.NegatableMatcher) attributeMatcher.matcher()).delegate();
+    }
+
+    private static boolean isLargeSegmentMatcher(AttributeMatcher attributeMatcher) {
+        return ((AttributeMatcher.NegatableMatcher) attributeMatcher.matcher()).delegate() instanceof LargeSegmentMatcher;
+    }
+
+    private static LargeSegmentMatcher asLargeSegmentMatcherForEach(AttributeMatcher attributeMatcher) {
+        return (LargeSegmentMatcher) ((AttributeMatcher.NegatableMatcher) attributeMatcher.matcher()).delegate();
     }
 
     private static boolean isRuleBasedSegmentMatcher(AttributeMatcher attributeMatcher) {
