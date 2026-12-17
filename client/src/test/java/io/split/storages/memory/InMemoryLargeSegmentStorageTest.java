@@ -1,6 +1,7 @@
 package io.split.storages.memory;
 
-import io.split.storages.LargeSegmentStorage;
+import io.split.storages.LargeSegmentConsumerStorage;
+import io.split.storages.LargeSegmentProducerStorage;
 import org.apache.log4j.Logger;
 import org.apache.log4j.SimpleLayout;
 import org.apache.log4j.WriterAppender;
@@ -30,26 +31,40 @@ public class InMemoryLargeSegmentStorageTest {
     private static final String SEGMENT = "segment";
 
     @Test
+    public void consumerAndProducerContractsAreIndependent() throws Exception {
+        InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
+        LargeSegmentProducerStorage producer = storage;
+        LargeSegmentConsumerStorage consumer = storage;
+
+        assertCommitted(producer.applySnapshot(SEGMENT, -1, 1, 1, stream(bytes("key\n"))), 1, 1);
+        LargeSegmentConsumerStorage.LookupResult result = consumer.contains(SEGMENT, "key");
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.VALID, result.state());
+        Assert.assertTrue(result.isMember());
+        Assert.assertEquals(1, producer.changeNumber(SEGMENT));
+        Assert.assertEquals(Collections.singletonList(1), producer.acceptedFormats());
+    }
+
+    @Test
     public void lookupUsesUnsignedUtf8OrderingAndExactBytes() throws Exception {
         InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(20);
         String privateUse = "\uE000";
         String supplementary = "\uD800\uDC00";
         commitSnapshot(storage, SEGMENT, -1, 1, privateUse, supplementary);
-        Assert.assertTrue(storage.lookup(SEGMENT, privateUse).isMember());
-        Assert.assertTrue(storage.lookup(SEGMENT, supplementary).isMember());
+        Assert.assertTrue(storage.contains(SEGMENT, privateUse).isMember());
+        Assert.assertTrue(storage.contains(SEGMENT, supplementary).isMember());
         assertInvalid(storage.applySnapshot(SEGMENT, 1, 2, 2, stream(bytes(supplementary + "\n" + privateUse + "\n"))),
-                LargeSegmentStorage.SNAPSHOT_INVALID);
+                LargeSegmentProducerStorage.SNAPSHOT_INVALID);
 
         commitSnapshot(storage, "exact", -1, 1, " key", "+key", "-key", "a", "aa", "key", "key ", "\u00E9");
-        Assert.assertTrue(storage.lookup("exact", " key").isMember());
-        Assert.assertTrue(storage.lookup("exact", "key ").isMember());
-        Assert.assertTrue(storage.lookup("exact", "+key").isMember());
-        Assert.assertTrue(storage.lookup("exact", "-key").isMember());
-        Assert.assertTrue(storage.lookup("exact", "a").isMember());
-        Assert.assertTrue(storage.lookup("exact", "aa").isMember());
-        Assert.assertFalse(storage.lookup("exact", "e\u0301").isMember());
-        Assert.assertFalse(storage.lookup("exact", "Key").isMember());
-        Assert.assertFalse(storage.lookup("exact", "key  ").isMember());
+        Assert.assertTrue(storage.contains("exact", " key").isMember());
+        Assert.assertTrue(storage.contains("exact", "key ").isMember());
+        Assert.assertTrue(storage.contains("exact", "+key").isMember());
+        Assert.assertTrue(storage.contains("exact", "-key").isMember());
+        Assert.assertTrue(storage.contains("exact", "a").isMember());
+        Assert.assertTrue(storage.contains("exact", "aa").isMember());
+        Assert.assertFalse(storage.contains("exact", "e\u0301").isMember());
+        Assert.assertFalse(storage.contains("exact", "Key").isMember());
+        Assert.assertFalse(storage.contains("exact", "key  ").isMember());
     }
 
     @Test
@@ -60,44 +75,44 @@ public class InMemoryLargeSegmentStorageTest {
         String multibyte250 = repeat("\u00E9", 125);
         String multibyte252 = repeat("\u00E9", 126);
         commitSnapshot(storage, SEGMENT, -1, 1, key250);
-        Assert.assertTrue(storage.lookup(SEGMENT, key250).isMember());
-        Assert.assertFalse(storage.lookup(SEGMENT, key251).isMember());
-        Assert.assertFalse(storage.lookup(SEGMENT, "\uD800").isMember());
-        Assert.assertFalse(storage.lookup(SEGMENT, "").isMember());
-        assertInvalid(storage.applySnapshot(SEGMENT, 1, 2, 1, stream(bytes(key251))), LargeSegmentStorage.SNAPSHOT_INVALID);
-        assertInvalid(storage.applySnapshot(SEGMENT, 1, 2, 1, stream(bytes(multibyte252))), LargeSegmentStorage.SNAPSHOT_INVALID);
+        Assert.assertTrue(storage.contains(SEGMENT, key250).isMember());
+        Assert.assertFalse(storage.contains(SEGMENT, key251).isMember());
+        Assert.assertFalse(storage.contains(SEGMENT, "\uD800").isMember());
+        Assert.assertFalse(storage.contains(SEGMENT, "").isMember());
+        assertInvalid(storage.applySnapshot(SEGMENT, 1, 2, 1, stream(bytes(key251))), LargeSegmentProducerStorage.SNAPSHOT_INVALID);
+        assertInvalid(storage.applySnapshot(SEGMENT, 1, 2, 1, stream(bytes(multibyte252))), LargeSegmentProducerStorage.SNAPSHOT_INVALID);
         commitSnapshot(storage, "multibyte", -1, 1, multibyte250);
-        Assert.assertTrue(storage.lookup("multibyte", multibyte250).isMember());
+        Assert.assertTrue(storage.contains("multibyte", multibyte250).isMember());
 
-        Assert.assertEquals(LargeSegmentStorage.State.NOT_READY, storage.lookup("absent", "\uD800").state());
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY, storage.contains("absent", "\uD800").state());
         storage.markCorrupt("corrupt");
-        Assert.assertEquals(LargeSegmentStorage.State.CORRUPT, storage.lookup("corrupt", "\uD800").state());
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.CORRUPT, storage.contains("corrupt", "\uD800").state());
         storage = new InMemoryLargeSegmentStorage(0);
         Assert.assertFalse(storage.canAdmit("capacity", 1));
-        Assert.assertEquals(LargeSegmentStorage.State.CAPACITY_EXCEEDED, storage.lookup("capacity", "\uD800").state());
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.CAPACITY_EXCEEDED, storage.contains("capacity", "\uD800").state());
     }
 
     @Test
     public void statesExposeDiagnosticAndSyncableChangeNumbers() throws Exception {
         InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(2);
-        Assert.assertEquals(LargeSegmentStorage.State.NOT_READY, storage.lookup(SEGMENT, "a").state());
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY, storage.contains(SEGMENT, "a").state());
         Assert.assertEquals(-1, storage.changeNumber(SEGMENT));
         commitSnapshot(storage, SEGMENT, -1, 10, "a");
-        assertLookup(storage, SEGMENT, "a", LargeSegmentStorage.State.VALID, 10, true);
+        assertLookup(storage, SEGMENT, "a", LargeSegmentConsumerStorage.State.VALID, 10, true);
         Assert.assertEquals(10, storage.changeNumber(SEGMENT));
 
-        Assert.assertTrue(storage.setEmpty(SEGMENT, 10, 11) instanceof LargeSegmentStorage.Committed);
-        assertLookup(storage, SEGMENT, "a", LargeSegmentStorage.State.EMPTY, 11, false);
+        Assert.assertTrue(storage.setEmpty(SEGMENT, 10, 11) instanceof LargeSegmentProducerStorage.Committed);
+        assertLookup(storage, SEGMENT, "a", LargeSegmentConsumerStorage.State.EMPTY, 11, false);
         Assert.assertEquals(11, storage.changeNumber(SEGMENT));
         storage.markCorrupt(SEGMENT);
-        assertLookup(storage, SEGMENT, "a", LargeSegmentStorage.State.CORRUPT, 11, false);
+        assertLookup(storage, SEGMENT, "a", LargeSegmentConsumerStorage.State.CORRUPT, 11, false);
         Assert.assertEquals(-1, storage.changeNumber(SEGMENT));
 
         Assert.assertFalse(storage.canAdmit(SEGMENT, 3));
-        assertLookup(storage, SEGMENT, "a", LargeSegmentStorage.State.CAPACITY_EXCEEDED, 11, false);
+        assertLookup(storage, SEGMENT, "a", LargeSegmentConsumerStorage.State.CAPACITY_EXCEEDED, 11, false);
         Assert.assertEquals(-1, storage.changeNumber(SEGMENT));
         storage.remove(SEGMENT);
-        Assert.assertEquals(LargeSegmentStorage.State.NOT_READY, storage.lookup(SEGMENT, "a").state());
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY, storage.contains(SEGMENT, "a").state());
         Assert.assertEquals(-1, storage.changeNumber(SEGMENT));
 
         commitSnapshot(storage, SEGMENT, -1, 12, "b");
@@ -124,9 +139,9 @@ public class InMemoryLargeSegmentStorageTest {
             InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
             commitSnapshot(storage, SEGMENT, -1, 7, "old");
             assertInvalid(storage.applySnapshot(SEGMENT, 7, 8, content._declaredKeys, stream(content._bytes)),
-                    LargeSegmentStorage.SNAPSHOT_INVALID);
-            assertLookup(storage, SEGMENT, "old", LargeSegmentStorage.State.VALID, 7, true);
-            Assert.assertFalse(storage.lookup(SEGMENT, "new").isMember());
+                    LargeSegmentProducerStorage.SNAPSHOT_INVALID);
+            assertLookup(storage, SEGMENT, "old", LargeSegmentConsumerStorage.State.VALID, 7, true);
+            Assert.assertFalse(storage.contains(SEGMENT, "new").isMember());
         }
     }
 
@@ -134,12 +149,12 @@ public class InMemoryLargeSegmentStorageTest {
     public void snapshotValidatesDeclaredCountAndAbsentFailure() throws Exception {
         InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
         commitSnapshot(storage, SEGMENT, -1, 7, "old");
-        assertInvalid(storage.applySnapshot(SEGMENT, 7, 8, 1, stream(bytes("a\nb\n"))), LargeSegmentStorage.SNAPSHOT_INVALID);
-        assertInvalid(storage.applySnapshot(SEGMENT, 7, 8, 3, stream(bytes("a\nb\n"))), LargeSegmentStorage.SNAPSHOT_INVALID);
-        assertLookup(storage, SEGMENT, "old", LargeSegmentStorage.State.VALID, 7, true);
+        assertInvalid(storage.applySnapshot(SEGMENT, 7, 8, 1, stream(bytes("a\nb\n"))), LargeSegmentProducerStorage.SNAPSHOT_INVALID);
+        assertInvalid(storage.applySnapshot(SEGMENT, 7, 8, 3, stream(bytes("a\nb\n"))), LargeSegmentProducerStorage.SNAPSHOT_INVALID);
+        assertLookup(storage, SEGMENT, "old", LargeSegmentConsumerStorage.State.VALID, 7, true);
 
-        assertInvalid(storage.applySnapshot("absent", -1, 1, 1, stream(bytes("b\na\n"))), LargeSegmentStorage.SNAPSHOT_INVALID);
-        Assert.assertEquals(LargeSegmentStorage.State.NOT_READY, storage.lookup("absent", "a").state());
+        assertInvalid(storage.applySnapshot("absent", -1, 1, 1, stream(bytes("b\na\n"))), LargeSegmentProducerStorage.SNAPSHOT_INVALID);
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY, storage.contains("absent", "a").state());
         Assert.assertFalse(storage.segmentNames().contains("absent"));
     }
 
@@ -147,18 +162,18 @@ public class InMemoryLargeSegmentStorageTest {
     public void snapshotAcceptsPlainGzipEofAndTerminalNewline() throws Exception {
         InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
         commitSnapshot(storage, "plain", -1, 1, "a", "b");
-        Assert.assertTrue(storage.lookup("plain", "a").isMember());
-        Assert.assertTrue(storage.lookup("plain", "b").isMember());
+        Assert.assertTrue(storage.contains("plain", "a").isMember());
+        Assert.assertTrue(storage.contains("plain", "b").isMember());
 
-        LargeSegmentStorage.ApplyResult gzip = storage.applySnapshot("gzip", -1, 2, 1,
+        LargeSegmentProducerStorage.ApplyResult gzip = storage.applySnapshot("gzip", -1, 2, 1,
                 new GZIPInputStream(stream(gzip(bytes("compressed\n")))));
         assertCommitted(gzip, 2, 1);
-        Assert.assertTrue(storage.lookup("gzip", "compressed").isMember());
+        Assert.assertTrue(storage.contains("gzip", "compressed").isMember());
 
         assertCommitted(storage.applySnapshot("eof", -1, 3, 1, stream(bytes("last"))), 3, 1);
-        Assert.assertTrue(storage.lookup("eof", "last").isMember());
+        Assert.assertTrue(storage.contains("eof", "last").isMember());
         assertCommitted(storage.applySnapshot("newline", -1, 4, 1, stream(bytes("last\n"))), 4, 1);
-        Assert.assertTrue(storage.lookup("newline", "last").isMember());
+        Assert.assertTrue(storage.contains("newline", "last").isMember());
     }
 
     @Test
@@ -167,57 +182,57 @@ public class InMemoryLargeSegmentStorageTest {
         commitSnapshot(storage, SEGMENT, -1, 7, "old");
         byte[] truncated = gzip(bytes("new\n"));
         truncated = Arrays.copyOf(truncated, truncated.length - 5);
-        LargeSegmentStorage.ApplyResult gzipResult = storage.applySnapshot(SEGMENT, 7, 8, 1,
+        LargeSegmentProducerStorage.ApplyResult gzipResult = storage.applySnapshot(SEGMENT, 7, 8, 1,
                 new GZIPInputStream(stream(truncated)));
         assertStreamError(gzipResult);
-        assertLookup(storage, SEGMENT, "old", LargeSegmentStorage.State.VALID, 7, true);
+        assertLookup(storage, SEGMENT, "old", LargeSegmentConsumerStorage.State.VALID, 7, true);
 
-        LargeSegmentStorage.ApplyResult readResult = storage.applySnapshot(SEGMENT, 7, 8, 1, new FailingInputStream());
+        LargeSegmentProducerStorage.ApplyResult readResult = storage.applySnapshot(SEGMENT, 7, 8, 1, new FailingInputStream());
         assertStreamError(readResult);
-        assertLookup(storage, SEGMENT, "old", LargeSegmentStorage.State.VALID, 7, true);
+        assertLookup(storage, SEGMENT, "old", LargeSegmentConsumerStorage.State.VALID, 7, true);
     }
 
     @Test
     public void deltaSupportsOperationsMultipleHopsAndEmptyBase() throws Exception {
         InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(20);
         commitSnapshot(storage, SEGMENT, -1, 10, "a", "c");
-        LargeSegmentStorage.DeltaHop first = hop(10, 11, "+b\n-c\n");
+        LargeSegmentProducerStorage.DeltaHop first = hop(10, 11, "+b\n-c\n");
         Assert.assertEquals(10, first.sc());
         Assert.assertEquals(11, first.tc());
-        assertCommitted(storage.applyDelta(SEGMENT, 10, 11, Collections.singletonList(first)), 11, 2);
-        Assert.assertTrue(storage.lookup(SEGMENT, "a").isMember());
-        Assert.assertTrue(storage.lookup(SEGMENT, "b").isMember());
-        Assert.assertFalse(storage.lookup(SEGMENT, "c").isMember());
+        assertCommitted(storage.applyDeltaChain(SEGMENT, 10, 11, Collections.singletonList(first)), 11, 2);
+        Assert.assertTrue(storage.contains(SEGMENT, "a").isMember());
+        Assert.assertTrue(storage.contains(SEGMENT, "b").isMember());
+        Assert.assertFalse(storage.contains(SEGMENT, "c").isMember());
 
-        assertCommitted(storage.applyDelta(SEGMENT, 11, 12, Collections.singletonList(hop(11, 12, "+a\n-z\n"))), 12, 2);
-        Assert.assertTrue(storage.lookup(SEGMENT, "a").isMember());
-        Assert.assertTrue(storage.lookup(SEGMENT, "b").isMember());
+        assertCommitted(storage.applyDeltaChain(SEGMENT, 11, 12, Collections.singletonList(hop(11, 12, "+a\n-z\n"))), 12, 2);
+        Assert.assertTrue(storage.contains(SEGMENT, "a").isMember());
+        Assert.assertTrue(storage.contains(SEGMENT, "b").isMember());
 
-        assertCommitted(storage.applyDelta(SEGMENT, 12, 14, Arrays.asList(
+        assertCommitted(storage.applyDeltaChain(SEGMENT, 12, 14, Arrays.asList(
                 hop(12, 13, "+c\n"), hop(13, 14, "-b\n+d\n"))), 14, 3);
-        Assert.assertTrue(storage.lookup(SEGMENT, "a").isMember());
-        Assert.assertTrue(storage.lookup(SEGMENT, "c").isMember());
-        Assert.assertTrue(storage.lookup(SEGMENT, "d").isMember());
-        Assert.assertFalse(storage.lookup(SEGMENT, "b").isMember());
+        Assert.assertTrue(storage.contains(SEGMENT, "a").isMember());
+        Assert.assertTrue(storage.contains(SEGMENT, "c").isMember());
+        Assert.assertTrue(storage.contains(SEGMENT, "d").isMember());
+        Assert.assertFalse(storage.contains(SEGMENT, "b").isMember());
 
-        Assert.assertTrue(storage.setEmpty("empty", -1, 20) instanceof LargeSegmentStorage.Committed);
-        assertCommitted(storage.applyDelta("empty", 20, 21, Collections.singletonList(hop(20, 21, "+recovered\n"))), 21, 1);
-        Assert.assertTrue(storage.lookup("empty", "recovered").isMember());
+        Assert.assertTrue(storage.setEmpty("empty", -1, 20) instanceof LargeSegmentProducerStorage.Committed);
+        assertCommitted(storage.applyDeltaChain("empty", 20, 21, Collections.singletonList(hop(20, 21, "+recovered\n"))), 21, 1);
+        Assert.assertTrue(storage.contains("empty", "recovered").isMember());
     }
 
     @Test
     public void deltaKeysExcludeOperatorsForOrdering() throws Exception {
         InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(20);
         commitSnapshot(storage, SEGMENT, -1, 1, "-key", "a");
-        assertCommitted(storage.applyDelta(SEGMENT, 1, 2, Collections.singletonList(hop(1, 2, "++key\n--key\n"))), 2, 2);
-        Assert.assertTrue(storage.lookup(SEGMENT, "+key").isMember());
-        Assert.assertFalse(storage.lookup(SEGMENT, "-key").isMember());
+        assertCommitted(storage.applyDeltaChain(SEGMENT, 1, 2, Collections.singletonList(hop(1, 2, "++key\n--key\n"))), 2, 2);
+        Assert.assertTrue(storage.contains(SEGMENT, "+key").isMember());
+        Assert.assertFalse(storage.contains(SEGMENT, "-key").isMember());
 
-        assertCommitted(storage.applyDelta(SEGMENT, 2, 3, Collections.singletonList(hop(2, 3, "-a\n+b\n"))), 3, 2);
-        Assert.assertFalse(storage.lookup(SEGMENT, "a").isMember());
-        Assert.assertTrue(storage.lookup(SEGMENT, "b").isMember());
-        assertInvalid(storage.applyDelta(SEGMENT, 3, 4, Collections.singletonList(hop(3, 4, "+b\n-a\n"))),
-                LargeSegmentStorage.DELTA_INVALID);
+        assertCommitted(storage.applyDeltaChain(SEGMENT, 2, 3, Collections.singletonList(hop(2, 3, "-a\n+b\n"))), 3, 2);
+        Assert.assertFalse(storage.contains(SEGMENT, "a").isMember());
+        Assert.assertTrue(storage.contains(SEGMENT, "b").isMember());
+        assertInvalid(storage.applyDeltaChain(SEGMENT, 3, 4, Collections.singletonList(hop(3, 4, "+b\n-a\n"))),
+                LargeSegmentProducerStorage.DELTA_INVALID);
     }
 
     @Test
@@ -238,17 +253,17 @@ public class InMemoryLargeSegmentStorageTest {
         for (byte[] content : cases) {
             InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(20);
             commitSnapshot(storage, SEGMENT, -1, 7, "old");
-            assertInvalid(storage.applyDelta(SEGMENT, 7, 8, Collections.singletonList(new LargeSegmentStorage.DeltaHop(7, 8, stream(content)))),
-                    LargeSegmentStorage.DELTA_INVALID);
-            assertLookup(storage, SEGMENT, "old", LargeSegmentStorage.State.VALID, 7, true);
+            assertInvalid(storage.applyDeltaChain(SEGMENT, 7, 8, Collections.singletonList(new LargeSegmentProducerStorage.DeltaHop(7, 8, stream(content)))),
+                    LargeSegmentProducerStorage.DELTA_INVALID);
+            assertLookup(storage, SEGMENT, "old", LargeSegmentConsumerStorage.State.VALID, 7, true);
         }
 
         InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(20);
         commitSnapshot(storage, SEGMENT, -1, 7, "old");
-        assertInvalid(storage.applyDelta(SEGMENT, 7, 9, Arrays.asList(
-                hop(7, 8, "+new\n"), hop(8, 9, "invalid\n"))), LargeSegmentStorage.DELTA_INVALID);
-        assertLookup(storage, SEGMENT, "old", LargeSegmentStorage.State.VALID, 7, true);
-        Assert.assertFalse(storage.lookup(SEGMENT, "new").isMember());
+        assertInvalid(storage.applyDeltaChain(SEGMENT, 7, 9, Arrays.asList(
+                hop(7, 8, "+new\n"), hop(8, 9, "invalid\n"))), LargeSegmentProducerStorage.DELTA_INVALID);
+        assertLookup(storage, SEGMENT, "old", LargeSegmentConsumerStorage.State.VALID, 7, true);
+        Assert.assertFalse(storage.contains(SEGMENT, "new").isMember());
     }
 
     @Test
@@ -257,34 +272,34 @@ public class InMemoryLargeSegmentStorageTest {
         commitSnapshot(storage, SEGMENT, -1, 7, "old");
         byte[] truncated = gzip(bytes("+new\n"));
         truncated = Arrays.copyOf(truncated, truncated.length - 5);
-        assertStreamError(storage.applyDelta(SEGMENT, 7, 8, Collections.singletonList(
-                new LargeSegmentStorage.DeltaHop(7, 8, new GZIPInputStream(stream(truncated))))));
-        assertStreamError(storage.applyDelta(SEGMENT, 7, 8, Collections.singletonList(
-                new LargeSegmentStorage.DeltaHop(7, 8, new FailingInputStream()))));
-        assertLookup(storage, SEGMENT, "old", LargeSegmentStorage.State.VALID, 7, true);
+        assertStreamError(storage.applyDeltaChain(SEGMENT, 7, 8, Collections.singletonList(
+                new LargeSegmentProducerStorage.DeltaHop(7, 8, new GZIPInputStream(stream(truncated))))));
+        assertStreamError(storage.applyDeltaChain(SEGMENT, 7, 8, Collections.singletonList(
+                new LargeSegmentProducerStorage.DeltaHop(7, 8, new FailingInputStream()))));
+        assertLookup(storage, SEGMENT, "old", LargeSegmentConsumerStorage.State.VALID, 7, true);
 
-        assertInvalid(storage.applyDelta("absent", -1, 1, Collections.singletonList(hop(-1, 1, "+a\n"))),
-                LargeSegmentStorage.DELTA_INVALID);
+        assertInvalid(storage.applyDeltaChain("absent", -1, 1, Collections.singletonList(hop(-1, 1, "+a\n"))),
+                LargeSegmentProducerStorage.DELTA_INVALID);
         storage.markCorrupt("corrupt");
-        assertInvalid(storage.applyDelta("corrupt", -1, 1, Collections.singletonList(hop(-1, 1, "+a\n"))),
-                LargeSegmentStorage.DELTA_INVALID);
-        Assert.assertEquals(LargeSegmentStorage.State.CORRUPT, storage.lookup("corrupt", "a").state());
+        assertInvalid(storage.applyDeltaChain("corrupt", -1, 1, Collections.singletonList(hop(-1, 1, "+a\n"))),
+                LargeSegmentProducerStorage.DELTA_INVALID);
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.CORRUPT, storage.contains("corrupt", "a").state());
         Assert.assertFalse(storage.canAdmit("capacity", 2));
-        assertInvalid(storage.applyDelta("capacity", -1, 1, Collections.singletonList(hop(-1, 1, "+a\n"))),
-                LargeSegmentStorage.DELTA_INVALID);
-        Assert.assertEquals(LargeSegmentStorage.State.CAPACITY_EXCEEDED, storage.lookup("capacity", "a").state());
+        assertInvalid(storage.applyDeltaChain("capacity", -1, 1, Collections.singletonList(hop(-1, 1, "+a\n"))),
+                LargeSegmentProducerStorage.DELTA_INVALID);
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.CAPACITY_EXCEEDED, storage.contains("capacity", "a").state());
     }
 
     @Test
     public void staleDeltaReapplyDoesNotChangeCommittedResult() throws Exception {
         InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
         commitSnapshot(storage, SEGMENT, -1, 1, "a");
-        assertCommitted(storage.applyDelta(SEGMENT, 1, 2, Collections.singletonList(hop(1, 2, "+b\n"))), 2, 2);
-        LargeSegmentStorage.ApplyResult stale = storage.applyDelta(SEGMENT, 1, 2, Collections.singletonList(hop(1, 2, "+b\n")));
-        Assert.assertTrue(stale instanceof LargeSegmentStorage.StaleCommit);
-        assertLookup(storage, SEGMENT, "a", LargeSegmentStorage.State.VALID, 2, true);
-        assertLookup(storage, SEGMENT, "b", LargeSegmentStorage.State.VALID, 2, true);
-        Assert.assertTrue(storage.setEmpty(SEGMENT, 1, 3) instanceof LargeSegmentStorage.StaleCommit);
+        assertCommitted(storage.applyDeltaChain(SEGMENT, 1, 2, Collections.singletonList(hop(1, 2, "+b\n"))), 2, 2);
+        LargeSegmentProducerStorage.ApplyResult stale = storage.applyDeltaChain(SEGMENT, 1, 2, Collections.singletonList(hop(1, 2, "+b\n")));
+        Assert.assertTrue(stale instanceof LargeSegmentProducerStorage.StaleCommit);
+        assertLookup(storage, SEGMENT, "a", LargeSegmentConsumerStorage.State.VALID, 2, true);
+        assertLookup(storage, SEGMENT, "b", LargeSegmentConsumerStorage.State.VALID, 2, true);
+        Assert.assertTrue(storage.setEmpty(SEGMENT, 1, 3) instanceof LargeSegmentProducerStorage.StaleCommit);
     }
 
     @Test
@@ -302,25 +317,25 @@ public class InMemoryLargeSegmentStorageTest {
         } finally {
             logger.removeAppender(appender);
         }
-        assertLookup(storage, "a", "a1", LargeSegmentStorage.State.CAPACITY_EXCEEDED, 1, false);
+        assertLookup(storage, "a", "a1", LargeSegmentConsumerStorage.State.CAPACITY_EXCEEDED, 1, false);
         Assert.assertEquals(-1, storage.changeNumber("a"));
-        Assert.assertTrue(storage.lookup("b", "b1").isMember());
+        Assert.assertTrue(storage.contains("b", "b1").isMember());
         String log = output.toString();
         Assert.assertTrue(log.contains("segment a"));
         Assert.assertTrue(log.contains("requires 3 keys"));
         Assert.assertTrue(log.contains("cap 3"));
         commitSnapshot(storage, "c", -1, 1, "c1", "c2");
-        Assert.assertTrue(storage.lookup("c", "c2").isMember());
+        Assert.assertTrue(storage.contains("c", "c2").isMember());
 
         storage = new InMemoryLargeSegmentStorage(3);
         commitSnapshot(storage, "a", -1, 1, "a1", "a2");
         commitSnapshot(storage, "b", -1, 1, "b1");
         commitSnapshot(storage, "a", 1, 2, "a3");
         commitSnapshot(storage, "c", -1, 1, "c1");
-        Assert.assertTrue(storage.lookup("a", "a3").isMember());
-        Assert.assertTrue(storage.lookup("c", "c1").isMember());
+        Assert.assertTrue(storage.contains("a", "a3").isMember());
+        Assert.assertTrue(storage.contains("c", "c1").isMember());
         storage.remove("c");
-        assertCommitted(storage.applyDelta("a", 2, 3, Collections.singletonList(hop(2, 3, "+a4\n"))), 3, 2);
+        assertCommitted(storage.applyDeltaChain("a", 2, 3, Collections.singletonList(hop(2, 3, "+a4\n"))), 3, 2);
     }
 
     @Test
@@ -332,12 +347,12 @@ public class InMemoryLargeSegmentStorageTest {
         WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
         logger.addAppender(appender);
         try {
-            LargeSegmentStorage.ApplyResult result = storage.applySnapshot(SEGMENT, 7, 8, 3, stream(bytes("a\nb\nc\n")));
-            Assert.assertTrue(result instanceof LargeSegmentStorage.CapacityExceeded);
+            LargeSegmentProducerStorage.ApplyResult result = storage.applySnapshot(SEGMENT, 7, 8, 3, stream(bytes("a\nb\nc\n")));
+            Assert.assertTrue(result instanceof LargeSegmentProducerStorage.CapacityExceeded);
         } finally {
             logger.removeAppender(appender);
         }
-        assertLookup(storage, SEGMENT, "a", LargeSegmentStorage.State.CAPACITY_EXCEEDED, 7, false);
+        assertLookup(storage, SEGMENT, "a", LargeSegmentConsumerStorage.State.CAPACITY_EXCEEDED, 7, false);
         Assert.assertEquals(-1, storage.changeNumber(SEGMENT));
         String log = output.toString();
         Assert.assertTrue(log.contains(SEGMENT));
@@ -346,7 +361,7 @@ public class InMemoryLargeSegmentStorageTest {
         commitSnapshot(storage, "other", -1, 1, "x", "y");
         storage.remove("other");
         commitSnapshot(storage, SEGMENT, -1, 9, "z");
-        Assert.assertTrue(storage.lookup(SEGMENT, "z").isMember());
+        Assert.assertTrue(storage.contains(SEGMENT, "z").isMember());
     }
 
     @Test
@@ -359,15 +374,15 @@ public class InMemoryLargeSegmentStorageTest {
         WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
         logger.addAppender(appender);
         try {
-            LargeSegmentStorage.ApplyResult result = storage.applyDelta(SEGMENT, 7, 8,
+            LargeSegmentProducerStorage.ApplyResult result = storage.applyDeltaChain(SEGMENT, 7, 8,
                     Collections.singletonList(hop(7, 8, "+c\n")));
-            Assert.assertTrue(result instanceof LargeSegmentStorage.CapacityExceeded);
+            Assert.assertTrue(result instanceof LargeSegmentProducerStorage.CapacityExceeded);
         } finally {
             logger.removeAppender(appender);
         }
-        assertLookup(storage, SEGMENT, "a", LargeSegmentStorage.State.VALID, 7, true);
-        assertLookup(storage, SEGMENT, "b", LargeSegmentStorage.State.VALID, 7, true);
-        Assert.assertFalse(storage.lookup(SEGMENT, "c").isMember());
+        assertLookup(storage, SEGMENT, "a", LargeSegmentConsumerStorage.State.VALID, 7, true);
+        assertLookup(storage, SEGMENT, "b", LargeSegmentConsumerStorage.State.VALID, 7, true);
+        Assert.assertFalse(storage.contains(SEGMENT, "c").isMember());
         Assert.assertEquals(7, storage.changeNumber(SEGMENT));
         String log = output.toString();
         Assert.assertTrue(log.contains(SEGMENT));
@@ -375,8 +390,8 @@ public class InMemoryLargeSegmentStorageTest {
         Assert.assertTrue(log.contains("cap 3"));
 
         storage.remove("other");
-        assertCommitted(storage.applyDelta(SEGMENT, 7, 8, Collections.singletonList(hop(7, 8, "+c\n"))), 8, 3);
-        Assert.assertTrue(storage.lookup(SEGMENT, "c").isMember());
+        assertCommitted(storage.applyDeltaChain(SEGMENT, 7, 8, Collections.singletonList(hop(7, 8, "+c\n"))), 8, 3);
+        Assert.assertTrue(storage.contains(SEGMENT, "c").isMember());
     }
 
     @Test
@@ -384,31 +399,31 @@ public class InMemoryLargeSegmentStorageTest {
         InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(2);
         commitSnapshot(storage, SEGMENT, -1, 1, "a");
         commitSnapshot(storage, "other", -1, 1, "x");
-        assertCommitted(storage.applyDelta(SEGMENT, 1, 3, Arrays.asList(
+        assertCommitted(storage.applyDeltaChain(SEGMENT, 1, 3, Arrays.asList(
                 hop(1, 2, "+b\n+c\n"), hop(2, 3, "-b\n-c\n"))), 3, 1);
-        Assert.assertTrue(storage.lookup(SEGMENT, "a").isMember());
-        Assert.assertFalse(storage.lookup(SEGMENT, "b").isMember());
-        Assert.assertFalse(storage.lookup(SEGMENT, "c").isMember());
-        Assert.assertTrue(storage.lookup("other", "x").isMember());
+        Assert.assertTrue(storage.contains(SEGMENT, "a").isMember());
+        Assert.assertFalse(storage.contains(SEGMENT, "b").isMember());
+        Assert.assertFalse(storage.contains(SEGMENT, "c").isMember());
+        Assert.assertTrue(storage.contains("other", "x").isMember());
     }
 
     @Test
     public void emptyCorruptAndRemoveReleaseCapacityAndAllowRecovery() throws Exception {
         InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(2);
         commitSnapshot(storage, "a", -1, 1, "a1", "a2");
-        Assert.assertTrue(storage.setEmpty("a", 1, 2) instanceof LargeSegmentStorage.Committed);
+        Assert.assertTrue(storage.setEmpty("a", 1, 2) instanceof LargeSegmentProducerStorage.Committed);
         commitSnapshot(storage, "b", -1, 1, "b1", "b2");
         storage.markCorrupt("b");
         commitSnapshot(storage, "c", -1, 1, "c1", "c2");
         storage.remove("c");
         commitSnapshot(storage, "d", -1, 1, "d1", "d2");
-        Assert.assertTrue(storage.lookup("d", "d1").isMember());
+        Assert.assertTrue(storage.contains("d", "d1").isMember());
         storage.remove("d");
 
         commitSnapshot(storage, "a", 2, 3, "a3");
-        Assert.assertTrue(storage.lookup("a", "a3").isMember());
+        Assert.assertTrue(storage.contains("a", "a3").isMember());
         commitSnapshot(storage, "b", -1, 2, "b3");
-        Assert.assertTrue(storage.lookup("b", "b3").isMember());
+        Assert.assertTrue(storage.contains("b", "b3").isMember());
     }
 
     @Test
@@ -416,9 +431,9 @@ public class InMemoryLargeSegmentStorageTest {
         InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
         commitSnapshot(storage, SEGMENT, -1, 1, "old");
         commitSnapshot(storage, SEGMENT, 1, 2, "new");
-        Assert.assertTrue(storage.applySnapshot(SEGMENT, 1, 3, 1, stream(bytes("stale"))) instanceof LargeSegmentStorage.StaleCommit);
-        assertLookup(storage, SEGMENT, "new", LargeSegmentStorage.State.VALID, 2, true);
-        Assert.assertFalse(storage.lookup(SEGMENT, "stale").isMember());
+        Assert.assertTrue(storage.applySnapshot(SEGMENT, 1, 3, 1, stream(bytes("stale"))) instanceof LargeSegmentProducerStorage.StaleCommit);
+        assertLookup(storage, SEGMENT, "new", LargeSegmentConsumerStorage.State.VALID, 2, true);
+        Assert.assertFalse(storage.contains(SEGMENT, "stale").isMember());
     }
 
     @Test
@@ -426,7 +441,7 @@ public class InMemoryLargeSegmentStorageTest {
         InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
         commitSnapshot(storage, SEGMENT, -1, 1, "old");
         BlockingInputStream input = new BlockingInputStream(bytes("new\n"));
-        AtomicReference<LargeSegmentStorage.ApplyResult> result = new AtomicReference<>();
+        AtomicReference<LargeSegmentProducerStorage.ApplyResult> result = new AtomicReference<>();
         Thread thread = new Thread(() -> result.set(storage.applySnapshot(SEGMENT, 1, 2, 1, input)));
         thread.start();
         Assert.assertTrue(input._entered.await(5, TimeUnit.SECONDS));
@@ -434,8 +449,8 @@ public class InMemoryLargeSegmentStorageTest {
         input._release.countDown();
         thread.join(5000);
         Assert.assertFalse(thread.isAlive());
-        Assert.assertTrue(result.get() instanceof LargeSegmentStorage.StaleCommit);
-        Assert.assertEquals(LargeSegmentStorage.State.NOT_READY, storage.lookup(SEGMENT, "new").state());
+        Assert.assertTrue(result.get() instanceof LargeSegmentProducerStorage.StaleCommit);
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY, storage.contains(SEGMENT, "new").state());
         Assert.assertFalse(storage.segmentNames().contains(SEGMENT));
     }
 
@@ -444,7 +459,7 @@ public class InMemoryLargeSegmentStorageTest {
         InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
         commitSnapshot(storage, SEGMENT, -1, 1, "old");
         BlockingInputStream input = new BlockingInputStream(bytes("stale\n"));
-        AtomicReference<LargeSegmentStorage.ApplyResult> result = new AtomicReference<>();
+        AtomicReference<LargeSegmentProducerStorage.ApplyResult> result = new AtomicReference<>();
         Thread thread = new Thread(() -> result.set(storage.applySnapshot(SEGMENT, 1, 2, 1, input)));
         thread.start();
         Assert.assertTrue(input._entered.await(5, TimeUnit.SECONDS));
@@ -452,9 +467,9 @@ public class InMemoryLargeSegmentStorageTest {
         input._release.countDown();
         thread.join(5000);
         Assert.assertFalse(thread.isAlive());
-        Assert.assertTrue(result.get() instanceof LargeSegmentStorage.StaleCommit);
-        Assert.assertTrue(storage.lookup(SEGMENT, "replacement").isMember());
-        Assert.assertFalse(storage.lookup(SEGMENT, "stale").isMember());
+        Assert.assertTrue(result.get() instanceof LargeSegmentProducerStorage.StaleCommit);
+        Assert.assertTrue(storage.contains(SEGMENT, "replacement").isMember());
+        Assert.assertFalse(storage.contains(SEGMENT, "stale").isMember());
     }
 
     @Test
@@ -462,8 +477,8 @@ public class InMemoryLargeSegmentStorageTest {
         for (int iteration = 0; iteration < 30; iteration++) {
             InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(1);
             CountDownLatch start = new CountDownLatch(1);
-            AtomicReference<LargeSegmentStorage.ApplyResult> first = new AtomicReference<>();
-            AtomicReference<LargeSegmentStorage.ApplyResult> second = new AtomicReference<>();
+            AtomicReference<LargeSegmentProducerStorage.ApplyResult> first = new AtomicReference<>();
+            AtomicReference<LargeSegmentProducerStorage.ApplyResult> second = new AtomicReference<>();
             Thread firstThread = new Thread(() -> {
                 await(start);
                 first.set(storage.applySnapshot("a", -1, 1, 1, stream(bytes("a"))));
@@ -479,12 +494,12 @@ public class InMemoryLargeSegmentStorageTest {
             secondThread.join(5000);
             Assert.assertFalse(firstThread.isAlive());
             Assert.assertFalse(secondThread.isAlive());
-            int committed = (first.get() instanceof LargeSegmentStorage.Committed ? 1 : 0)
-                    + (second.get() instanceof LargeSegmentStorage.Committed ? 1 : 0);
+            int committed = (first.get() instanceof LargeSegmentProducerStorage.Committed ? 1 : 0)
+                    + (second.get() instanceof LargeSegmentProducerStorage.Committed ? 1 : 0);
             Assert.assertEquals(1, committed);
-            Assert.assertTrue(first.get() instanceof LargeSegmentStorage.CapacityExceeded
-                    || second.get() instanceof LargeSegmentStorage.CapacityExceeded);
-            storage.remove(first.get() instanceof LargeSegmentStorage.Committed ? "a" : "b");
+            Assert.assertTrue(first.get() instanceof LargeSegmentProducerStorage.CapacityExceeded
+                    || second.get() instanceof LargeSegmentProducerStorage.CapacityExceeded);
+            storage.remove(first.get() instanceof LargeSegmentProducerStorage.Committed ? "a" : "b");
             commitSnapshot(storage, "remaining-space-check", -1, 2, "z");
         }
     }
@@ -503,8 +518,8 @@ public class InMemoryLargeSegmentStorageTest {
                 await(start);
                 try {
                     for (int iteration = 0; iteration < 1000; iteration++) {
-                        LargeSegmentStorage.LookupResult odd = storage.lookup(SEGMENT, "odd");
-                        LargeSegmentStorage.LookupResult even = storage.lookup(SEGMENT, "even");
+                        LargeSegmentConsumerStorage.LookupResult odd = storage.contains(SEGMENT, "odd");
+                        LargeSegmentConsumerStorage.LookupResult even = storage.contains(SEGMENT, "even");
                         Assert.assertEquals(odd.changeNumber() % 2 == 1, odd.isMember());
                         Assert.assertEquals(even.changeNumber() % 2 == 0, even.isMember());
                     }
@@ -539,32 +554,32 @@ public class InMemoryLargeSegmentStorageTest {
         Assert.assertTrue(failures.toString(), failures.isEmpty());
     }
 
-    private static LargeSegmentStorage.Committed commitSnapshot(InMemoryLargeSegmentStorage storage, String name,
+    private static LargeSegmentProducerStorage.Committed commitSnapshot(InMemoryLargeSegmentStorage storage, String name,
                                                                  long expectedCn, long targetCn, String... keys) throws Exception {
         return assertCommitted(storage.applySnapshot(name, expectedCn, targetCn, keys.length, stream(snapshotBytes(keys))), targetCn, keys.length);
     }
 
-    private static LargeSegmentStorage.Committed assertCommitted(LargeSegmentStorage.ApplyResult result, long cn, int keys) {
-        Assert.assertTrue(String.valueOf(result), result instanceof LargeSegmentStorage.Committed);
-        LargeSegmentStorage.Committed committed = (LargeSegmentStorage.Committed) result;
+    private static LargeSegmentProducerStorage.Committed assertCommitted(LargeSegmentProducerStorage.ApplyResult result, long cn, int keys) {
+        Assert.assertTrue(String.valueOf(result), result instanceof LargeSegmentProducerStorage.Committed);
+        LargeSegmentProducerStorage.Committed committed = (LargeSegmentProducerStorage.Committed) result;
         Assert.assertEquals(cn, committed.changeNumber());
         Assert.assertEquals(keys, committed.keys());
         return committed;
     }
 
-    private static void assertInvalid(LargeSegmentStorage.ApplyResult result, String reason) {
-        Assert.assertTrue(result instanceof LargeSegmentStorage.Invalid);
-        Assert.assertEquals(reason, ((LargeSegmentStorage.Invalid) result).reason());
+    private static void assertInvalid(LargeSegmentProducerStorage.ApplyResult result, String reason) {
+        Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Invalid);
+        Assert.assertEquals(reason, ((LargeSegmentProducerStorage.Invalid) result).reason());
     }
 
-    private static void assertStreamError(LargeSegmentStorage.ApplyResult result) {
-        Assert.assertTrue(result instanceof LargeSegmentStorage.Error);
-        Assert.assertEquals(LargeSegmentStorage.STREAM_ERROR, ((LargeSegmentStorage.Error) result).reason());
+    private static void assertStreamError(LargeSegmentProducerStorage.ApplyResult result) {
+        Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Error);
+        Assert.assertEquals(LargeSegmentProducerStorage.STREAM_ERROR, ((LargeSegmentProducerStorage.Error) result).reason());
     }
 
     private static void assertLookup(InMemoryLargeSegmentStorage storage, String name, String key,
-                                     LargeSegmentStorage.State state, long cn, boolean member) {
-        LargeSegmentStorage.LookupResult result = storage.lookup(name, key);
+                                     LargeSegmentConsumerStorage.State state, long cn, boolean member) {
+        LargeSegmentConsumerStorage.LookupResult result = storage.contains(name, key);
         Assert.assertEquals(state, result.state());
         Assert.assertEquals(cn, result.changeNumber());
         Assert.assertEquals(member, result.isMember());
@@ -579,8 +594,8 @@ public class InMemoryLargeSegmentStorageTest {
         return output.toByteArray();
     }
 
-    private static LargeSegmentStorage.DeltaHop hop(long sc, long tc, String content) {
-        return new LargeSegmentStorage.DeltaHop(sc, tc, stream(bytes(content)));
+    private static LargeSegmentProducerStorage.DeltaHop hop(long sc, long tc, String content) {
+        return new LargeSegmentProducerStorage.DeltaHop(sc, tc, stream(bytes(content)));
     }
 
     private static InputStream stream(byte[] content) {

@@ -4,42 +4,10 @@ import java.io.InputStream;
 import java.util.List;
 import java.util.Set;
 
-public interface LargeSegmentStorage {
+public interface LargeSegmentProducerStorage {
     String SNAPSHOT_INVALID = "snapshot_invalid";
     String DELTA_INVALID = "delta_invalid";
     String STREAM_ERROR = "stream_error";
-
-    enum State {
-        NOT_READY,
-        VALID,
-        EMPTY,
-        CAPACITY_EXCEEDED,
-        CORRUPT
-    }
-
-    final class LookupResult {
-        private final State _state;
-        private final long _changeNumber;
-        private final boolean _member;
-
-        public LookupResult(State state, long changeNumber, boolean member) {
-            _state = state;
-            _changeNumber = changeNumber;
-            _member = member;
-        }
-
-        public State state() {
-            return _state;
-        }
-
-        public long changeNumber() {
-            return _changeNumber;
-        }
-
-        public boolean isMember() {
-            return _member;
-        }
-    }
 
     interface ApplyResult {
     }
@@ -116,7 +84,7 @@ public interface LargeSegmentStorage {
         }
     }
 
-    LookupResult lookup(String name, String key);
+    long changeNumber(String name);
 
     Set<String> segmentNames();
 
@@ -126,11 +94,9 @@ public interface LargeSegmentStorage {
 
     ApplyResult applySnapshot(String name, long expectedStartCn, long targetCn, long k, InputStream decompressingStream);
 
-    ApplyResult applyDelta(String name, long expectedStartCn, long targetCn, List<DeltaHop> orderedHops);
+    ApplyResult applyDeltaChain(String name, long expectedStartCn, long targetCn, List<DeltaHop> orderedHops);
 
     ApplyResult setEmpty(String name, long expectedStartCn, long cn);
-
-    long changeNumber(String name);
 
     void remove(String name);
 

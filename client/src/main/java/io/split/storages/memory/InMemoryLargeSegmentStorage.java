@@ -1,6 +1,7 @@
 package io.split.storages.memory;
 
-import io.split.storages.LargeSegmentStorage;
+import io.split.storages.LargeSegmentConsumerStorage;
+import io.split.storages.LargeSegmentProducerStorage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -21,7 +22,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
-public class InMemoryLargeSegmentStorage implements LargeSegmentStorage {
+public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage, LargeSegmentProducerStorage {
     private static final Logger _log = LoggerFactory.getLogger(InMemoryLargeSegmentStorage.class);
     private static final int MAX_KEY_BYTES = 250;
     private static final int INITIAL_OFFSET_CAPACITY = 16;
@@ -41,7 +42,7 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentStorage {
     }
 
     @Override
-    public LookupResult lookup(String name, String key) {
+    public LookupResult contains(String name, String key) {
         AtomicReference<Generation> slot = _segments.get(name);
         Generation generation = slot == null ? null : slot.get();
         if (generation == null) {
@@ -129,7 +130,7 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentStorage {
     }
 
     @Override
-    public ApplyResult applyDelta(String name, long expectedStartCn, long targetCn, List<DeltaHop> orderedHops) {
+    public ApplyResult applyDeltaChain(String name, long expectedStartCn, long targetCn, List<DeltaHop> orderedHops) {
         BuildStart start = start(name);
         Generation base = start._generation;
         if (base == null || (base._state != State.VALID && base._state != State.EMPTY)) {
