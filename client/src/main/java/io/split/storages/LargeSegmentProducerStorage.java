@@ -94,6 +94,7 @@ public interface LargeSegmentProducerStorage {
 
     ApplyResult applySnapshot(String name, long expectedStartCn, long targetCn, long k, InputStream decompressingStream);
 
+    /** The implementation closes every hop stream before returning, on success and failure. */
     ApplyResult applyDeltaChain(String name, long expectedStartCn, long targetCn, List<DeltaHop> orderedHops);
 
     ApplyResult setEmpty(String name, long expectedStartCn, long cn);

@@ -131,6 +131,15 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
 
     @Override
     public ApplyResult applyDeltaChain(String name, long expectedStartCn, long targetCn, List<DeltaHop> orderedHops) {
+        try {
+            return applyDeltaChainInternal(name, expectedStartCn, targetCn, orderedHops);
+        } finally {
+            closeDeltaStreams(orderedHops);
+        }
+    }
+
+    private ApplyResult applyDeltaChainInternal(String name, long expectedStartCn, long targetCn,
+                                                List<DeltaHop> orderedHops) {
         BuildStart start = start(name);
         Generation base = start._generation;
         if (base == null || (base._state != State.VALID && base._state != State.EMPTY)) {
@@ -242,6 +251,16 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
         _log.error("Large segment {} requires {} keys, exceeding memory cap {}", name, requestedKeys, _maxKeys);
     }
 
+    private static void closeDeltaStreams(List<DeltaHop> orderedHops) {
+        for (DeltaHop hop : orderedHops) {
+            try {
+                hop.stream().close();
+            } catch (IOException e) {
+                _log.debug("Error closing large segment delta stream", e);
+            }
+        }
+    }
+
     private static KeyData parseSnapshot(InputStream stream) throws IOException, InvalidContentException {
         try (InputStream input = stream) {
             ByteLineReader reader = new ByteLineReader(input, MAX_KEY_BYTES);
@@ -256,22 +275,20 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
     }
 
     private static DeltaData parseDelta(InputStream stream) throws IOException, InvalidContentException {
-        try (InputStream input = stream) {
-            ByteLineReader reader = new ByteLineReader(input, MAX_KEY_BYTES + 1);
-            KeyBuffer keys = new KeyBuffer();
-            ByteArrayOutputStream operations = new ByteArrayOutputStream();
-            byte[] line;
-            while ((line = reader.readLine()) != null) {
-                if (line.length < 2 || (line[0] != '+' && line[0] != '-')) {
-                    throw new InvalidContentException();
-                }
-                byte[] key = Arrays.copyOfRange(line, 1, line.length);
-                validateKey(key);
-                keys.append(key);
-                operations.write(line[0]);
+        ByteLineReader reader = new ByteLineReader(stream, MAX_KEY_BYTES + 1);
+        KeyBuffer keys = new KeyBuffer();
+        ByteArrayOutputStream operations = new ByteArrayOutputStream();
+        byte[] line;
+        while ((line = reader.readLine()) != null) {
+            if (line.length < 2 || (line[0] != '+' && line[0] != '-')) {
+                throw new InvalidContentException();
             }
-            return new DeltaData(keys.build(), operations.toByteArray());
+            byte[] key = Arrays.copyOfRange(line, 1, line.length);
+            validateKey(key);
+            keys.append(key);
+            operations.write(line[0]);
         }
+        return new DeltaData(keys.build(), operations.toByteArray());
     }
 
     private static void validateKey(byte[] key) throws InvalidContentException {

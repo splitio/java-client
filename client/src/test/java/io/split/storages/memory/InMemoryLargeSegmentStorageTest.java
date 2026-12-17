@@ -291,6 +291,26 @@ public class InMemoryLargeSegmentStorageTest {
     }
 
     @Test
+    public void deltaFailureClosesCurrentAndRemainingStreams() throws Exception {
+        InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
+        commitSnapshot(storage, SEGMENT, -1, 7, "old");
+        TrackingInputStream invalid = new TrackingInputStream(bytes("invalid\n"));
+        TrackingInputStream remaining = new TrackingInputStream(bytes("+remaining\n"));
+
+        assertInvalid(storage.applyDeltaChain(SEGMENT, 7, 9, Arrays.asList(
+                new LargeSegmentProducerStorage.DeltaHop(7, 8, invalid),
+                new LargeSegmentProducerStorage.DeltaHop(8, 9, remaining))), LargeSegmentProducerStorage.DELTA_INVALID);
+        Assert.assertEquals(1, invalid._closeCalls);
+        Assert.assertEquals(1, remaining._closeCalls);
+        assertLookup(storage, SEGMENT, "old", LargeSegmentConsumerStorage.State.VALID, 7, true);
+
+        TrackingInputStream unread = new TrackingInputStream(bytes("+unread\n"));
+        assertInvalid(storage.applyDeltaChain("absent", -1, 1, Collections.singletonList(
+                new LargeSegmentProducerStorage.DeltaHop(-1, 1, unread))), LargeSegmentProducerStorage.DELTA_INVALID);
+        Assert.assertEquals(1, unread._closeCalls);
+    }
+
+    @Test
     public void staleDeltaReapplyDoesNotChangeCommittedResult() throws Exception {
         InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
         commitSnapshot(storage, SEGMENT, -1, 1, "a");
@@ -646,6 +666,20 @@ public class InMemoryLargeSegmentStorageTest {
         private ContentCase(byte[] bytes, int declaredKeys) {
             _bytes = bytes;
             _declaredKeys = declaredKeys;
+        }
+    }
+
+    private static final class TrackingInputStream extends ByteArrayInputStream {
+        private int _closeCalls;
+
+        private TrackingInputStream(byte[] content) {
+            super(content);
+        }
+
+        @Override
+        public void close() throws IOException {
+            super.close();
+            _closeCalls++;
         }
     }
 
