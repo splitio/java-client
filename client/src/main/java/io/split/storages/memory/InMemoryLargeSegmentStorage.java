@@ -105,7 +105,7 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
         } catch (InvalidContentException e) {
             return new Invalid(SNAPSHOT_INVALID);
         } catch (IOException e) {
-            return new Error(STREAM_ERROR);
+            return new Error(STREAM_ERROR, e);
         }
         if (k < 0 || k != candidate.keyCount()) {
             return new Invalid(SNAPSHOT_INVALID);
@@ -134,7 +134,7 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
         try {
             return applyDeltaChainInternal(name, expectedStartCn, targetCn, orderedHops);
         } finally {
-            closeDeltaStreams(orderedHops);
+            closeDeltaStreams(name, orderedHops);
         }
     }
 
@@ -156,7 +156,7 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
             } catch (InvalidContentException e) {
                 return new Invalid(DELTA_INVALID);
             } catch (IOException e) {
-                return new Error(STREAM_ERROR);
+                return new Error(STREAM_ERROR, e);
             }
             candidate = merge(candidate, delta, hop.tc());
         }
@@ -251,12 +251,13 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
         _log.error("Large segment {} requires {} keys, exceeding memory cap {}", name, requestedKeys, _maxKeys);
     }
 
-    private static void closeDeltaStreams(List<DeltaHop> orderedHops) {
+    private static void closeDeltaStreams(String name, List<DeltaHop> orderedHops) {
         for (DeltaHop hop : orderedHops) {
             try {
                 hop.stream().close();
             } catch (IOException e) {
-                _log.debug("Error closing large segment delta stream", e);
+                _log.warn("Error closing large segment delta stream for segment {} (sc={}, tc={})",
+                        name, hop.sc(), hop.tc(), e);
             }
         }
     }

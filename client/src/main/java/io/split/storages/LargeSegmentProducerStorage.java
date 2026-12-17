@@ -50,13 +50,19 @@ public interface LargeSegmentProducerStorage {
 
     final class Error implements ApplyResult {
         private final String _reason;
+        private final Throwable _cause;
 
-        public Error(String reason) {
+        public Error(String reason, Throwable cause) {
             _reason = reason;
+            _cause = cause;
         }
 
         public String reason() {
             return _reason;
+        }
+
+        public Throwable cause() {
+            return _cause;
         }
     }
 

@@ -187,8 +187,10 @@ public class InMemoryLargeSegmentStorageTest {
         assertStreamError(gzipResult);
         assertLookup(storage, SEGMENT, "old", LargeSegmentConsumerStorage.State.VALID, 7, true);
 
-        LargeSegmentProducerStorage.ApplyResult readResult = storage.applySnapshot(SEGMENT, 7, 8, 1, new FailingInputStream());
+        FailingInputStream failing = new FailingInputStream();
+        LargeSegmentProducerStorage.ApplyResult readResult = storage.applySnapshot(SEGMENT, 7, 8, 1, failing);
         assertStreamError(readResult);
+        Assert.assertSame(failing._failure, ((LargeSegmentProducerStorage.Error) readResult).cause());
         assertLookup(storage, SEGMENT, "old", LargeSegmentConsumerStorage.State.VALID, 7, true);
     }
 
@@ -308,6 +310,27 @@ public class InMemoryLargeSegmentStorageTest {
         assertInvalid(storage.applyDeltaChain("absent", -1, 1, Collections.singletonList(
                 new LargeSegmentProducerStorage.DeltaHop(-1, 1, unread))), LargeSegmentProducerStorage.DELTA_INVALID);
         Assert.assertEquals(1, unread._closeCalls);
+    }
+
+    @Test
+    public void deltaCloseFailureLogsSegmentAndHopChanges() throws Exception {
+        InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
+        commitSnapshot(storage, SEGMENT, -1, 7, "old");
+        ThrowingCloseInputStream input = new ThrowingCloseInputStream(bytes("+new\n"));
+        Logger logger = Logger.getLogger(InMemoryLargeSegmentStorage.class);
+        StringWriter output = new StringWriter();
+        WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        logger.addAppender(appender);
+        try {
+            assertCommitted(storage.applyDeltaChain(SEGMENT, 7, 8, Collections.singletonList(
+                    new LargeSegmentProducerStorage.DeltaHop(7, 8, input))), 8, 2);
+        } finally {
+            logger.removeAppender(appender);
+        }
+        Assert.assertEquals(1, input._closeCalls);
+        String log = output.toString();
+        Assert.assertTrue(log.contains("segment segment (sc=7, tc=8)"));
+        Assert.assertTrue(log.contains("close failure"));
     }
 
     @Test
@@ -594,7 +617,9 @@ public class InMemoryLargeSegmentStorageTest {
 
     private static void assertStreamError(LargeSegmentProducerStorage.ApplyResult result) {
         Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Error);
-        Assert.assertEquals(LargeSegmentProducerStorage.STREAM_ERROR, ((LargeSegmentProducerStorage.Error) result).reason());
+        LargeSegmentProducerStorage.Error error = (LargeSegmentProducerStorage.Error) result;
+        Assert.assertEquals(LargeSegmentProducerStorage.STREAM_ERROR, error.reason());
+        Assert.assertTrue(error.cause() instanceof IOException);
     }
 
     private static void assertLookup(InMemoryLargeSegmentStorage storage, String name, String key,
@@ -669,10 +694,10 @@ public class InMemoryLargeSegmentStorageTest {
         }
     }
 
-    private static final class TrackingInputStream extends ByteArrayInputStream {
-        private int _closeCalls;
+    private static class TrackingInputStream extends ByteArrayInputStream {
+        protected int _closeCalls;
 
-        private TrackingInputStream(byte[] content) {
+        protected TrackingInputStream(byte[] content) {
             super(content);
         }
 
@@ -683,10 +708,24 @@ public class InMemoryLargeSegmentStorageTest {
         }
     }
 
+    private static final class ThrowingCloseInputStream extends TrackingInputStream {
+        private ThrowingCloseInputStream(byte[] content) {
+            super(content);
+        }
+
+        @Override
+        public void close() throws IOException {
+            super.close();
+            throw new IOException("close failure");
+        }
+    }
+
     private static final class FailingInputStream extends InputStream {
+        private final IOException _failure = new IOException("injected read failure");
+
         @Override
         public int read() throws IOException {
-            throw new IOException("injected read failure");
+            throw _failure;
         }
     }
 
