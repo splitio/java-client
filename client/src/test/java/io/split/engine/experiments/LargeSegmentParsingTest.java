@@ -14,6 +14,7 @@ import io.split.engine.ConditionsTestUtil;
 import io.split.engine.evaluator.Labels;
 import io.split.engine.matchers.AttributeMatcher;
 import io.split.engine.matchers.LargeSegmentMatcher;
+import io.split.engine.matchers.LargeSegmentNotReadyException;
 import io.split.grammar.Treatments;
 import io.split.storages.RuleBasedSegmentCacheConsumer;
 import io.split.storages.SplitCacheCommons;
@@ -225,11 +226,18 @@ public class LargeSegmentParsingTest {
     }
 
     @Test
-    public void matcherTreatsEveryKeyAsNotMemberWithoutThrowing() {
+    public void matcherNeverAnswersFalseWithoutData() {
         LargeSegmentMatcher matcher = new LargeSegmentMatcher("vip");
 
-        Assert.assertFalse(matcher.match("key", null, null, null));
-        Assert.assertFalse(matcher.match("other", null, null, null));
-        Assert.assertFalse(matcher.match(null, null, null, null));
+        for (int i = 0; i < 2; i++) {
+            try {
+                matcher.match("key", null, null, null);
+                Assert.fail("expected LargeSegmentNotReadyException");
+            } catch (LargeSegmentNotReadyException expected) {
+                Assert.assertEquals("vip", expected.getLargeSegmentName());
+                // expected and repeatable: it must not carry a stack trace
+                Assert.assertEquals(0, expected.getStackTrace().length);
+            }
+        }
     }
 }

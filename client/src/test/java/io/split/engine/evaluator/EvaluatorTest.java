@@ -5,6 +5,7 @@ import io.split.client.utils.Json;
 import io.split.engine.experiments.ParsedCondition;
 import io.split.engine.experiments.ParsedSplit;
 import io.split.engine.matchers.CombiningMatcher;
+import io.split.engine.matchers.LargeSegmentMatcher;
 import io.split.engine.matchers.PrerequisitesMatcher;
 import io.split.storages.RuleBasedSegmentCacheConsumer;
 import io.split.storages.SegmentCacheConsumer;
@@ -295,5 +296,39 @@ public class EvaluatorTest {
         result = _evaluator.evaluateFeature(MATCHING_KEY, BUCKETING_KEY, "another_name", null);
         assertEquals("on", result.treatment);
         assertEquals("fallback - exception", result.label);
+    }
+
+    private ParsedSplit largeSegmentSplit() {
+        Partition partition = new Partition();
+        partition.treatment = TREATMENT_VALUE;
+        partition.size = 100;
+        _partitions.add(partition);
+        _conditions.add(new ParsedCondition(ConditionType.ROLLOUT, CombiningMatcher.of(new LargeSegmentMatcher("vip")), _partitions,
+                TEST_LABEL_VALUE));
+        return ParsedSplit.createParsedSplitForTests(SPLIT_NAME, 0, false, DEFAULT_TREATMENT_VALUE, _conditions, TRAFFIC_TYPE_VALUE,
+                CHANGE_NUMBER, 2, new HashSet<>(), true, new PrerequisitesMatcher(null));
+    }
+
+    @Test
+    public void evaluateLargeSegmentWithoutDataReturnsControlWithLsNotReadyLabel() {
+        Mockito.when(_splitCacheConsumer.get(SPLIT_NAME)).thenReturn(largeSegmentSplit());
+
+        EvaluatorImp.TreatmentLabelAndChangeNumber result = _evaluator.evaluateFeature(MATCHING_KEY, BUCKETING_KEY, SPLIT_NAME, null);
+
+        assertEquals("control", result.treatment);
+        assertEquals("ls_not_ready", result.label);
+        assertEquals(CHANGE_NUMBER, result.changeNumber);
+    }
+
+    @Test
+    public void evaluateLargeSegmentWithoutDataIgnoresConfiguredFallbackTreatments() {
+        Evaluator withFallbacks = new EvaluatorImp(_splitCacheConsumer, _segmentCacheConsumer, _ruleBasedSegmentCacheConsumer,
+                new FallbackTreatmentCalculatorImp(new FallbackTreatmentsConfiguration("on")));
+        Mockito.when(_splitCacheConsumer.get(SPLIT_NAME)).thenReturn(largeSegmentSplit());
+
+        EvaluatorImp.TreatmentLabelAndChangeNumber result = withFallbacks.evaluateFeature(MATCHING_KEY, BUCKETING_KEY, SPLIT_NAME, null);
+
+        assertEquals("control", result.treatment);
+        assertEquals("ls_not_ready", result.label);
     }
 }

@@ -1,6 +1,7 @@
 package io.split.engine.matchers;
 
 import io.split.engine.evaluator.EvaluationContext;
+import io.split.engine.evaluator.Labels;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,10 +15,9 @@ import static com.google.common.base.Preconditions.checkNotNull;
 /**
  * Matcher for IN_LARGE_SEGMENT conditions.
  * <p>
- * Until the large segment storage and evaluator work lands, no membership data exists, so every key is treated as
- * not a member. That is signalled with one WARN per segment name (never per evaluation, never with the key), instead
- * of an exception that the evaluator would log with a stack trace on every call and resolve through the customer's
- * configured fallback treatments. Same behavior as the jvm-commons default in EvaluationContext#isInLargeSegment.
+ * Until the large segment storage and evaluator work lands, no membership data exists. The matcher never answers
+ * false without data: it throws {@link LargeSegmentNotReadyException}, which the evaluator resolves to control with
+ * the {@code ls_not_ready} label. One WARN per segment name is logged here (never per evaluation, never the key).
  */
 public class LargeSegmentMatcher implements Matcher {
     private static final Logger _log = LoggerFactory.getLogger(LargeSegmentMatcher.class);
@@ -33,9 +33,9 @@ public class LargeSegmentMatcher implements Matcher {
     public boolean match(Object matchValue, String bucketingKey, Map<String, Object> attributes, EvaluationContext evaluationContext) {
         if (WARNED.add(_largeSegmentName)) {
             _log.warn("Large segment '{}' is used by a feature flag but large segment evaluation is not available yet: "
-                    + "every key is treated as not a member.", _largeSegmentName);
+                    + "evaluations return control with label {}.", _largeSegmentName, Labels.LS_NOT_READY);
         }
-        return false;
+        throw new LargeSegmentNotReadyException(_largeSegmentName);
     }
 
     public String getLargeSegmentName() {
