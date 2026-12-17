@@ -210,6 +210,11 @@
         </dependency>
         <dependency>
             <groupId>io.split.client</groupId>
+            <artifactId>parsing-commons</artifactId>
+            <version>4.20.0</version>
+        </dependency>
+        <dependency>
+            <groupId>io.split.client</groupId>
             <artifactId>pluggable-storage</artifactId>
             <version>2.1.0</version>
             <scope>compile</scope>
