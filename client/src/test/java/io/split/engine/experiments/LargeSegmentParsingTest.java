@@ -225,12 +225,11 @@ public class LargeSegmentParsingTest {
     }
 
     @Test
-    public void matcherNeverAnswersFalseSilently() {
-        try {
-            new LargeSegmentMatcher("vip").match("key", null, null, null);
-            Assert.fail("expected exception");
-        } catch (UnsupportedOperationException expected) {
-            // evaluation is wired in with the storage and evaluator work
-        }
+    public void matcherTreatsEveryKeyAsNotMemberWithoutThrowing() {
+        LargeSegmentMatcher matcher = new LargeSegmentMatcher("vip");
+
+        Assert.assertFalse(matcher.match("key", null, null, null));
+        Assert.assertFalse(matcher.match("other", null, null, null));
+        Assert.assertFalse(matcher.match(null, null, null, null));
     }
 }

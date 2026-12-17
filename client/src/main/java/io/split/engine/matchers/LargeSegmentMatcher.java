@@ -2,18 +2,27 @@ package io.split.engine.matchers;
 
 import io.split.engine.evaluator.EvaluationContext;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
 /**
  * Matcher for IN_LARGE_SEGMENT conditions.
  * <p>
- * For now it only carries the segment name, so flags that use it parse and the SDK can find
- * which large segments are referenced. The lookup against the large segment storage and the
- * control labels are added with the storage and evaluator work.
+ * Until the large segment storage and evaluator work lands, no membership data exists, so every key is treated as
+ * not a member. That is signalled with one WARN per segment name (never per evaluation, never with the key), instead
+ * of an exception that the evaluator would log with a stack trace on every call and resolve through the customer's
+ * configured fallback treatments. Same behavior as the jvm-commons default in EvaluationContext#isInLargeSegment.
  */
 public class LargeSegmentMatcher implements Matcher {
+    private static final Logger _log = LoggerFactory.getLogger(LargeSegmentMatcher.class);
+    private static final Set<String> WARNED = ConcurrentHashMap.newKeySet();
+
     private final String _largeSegmentName;
 
     public LargeSegmentMatcher(String largeSegmentName) {
@@ -22,8 +31,11 @@ public class LargeSegmentMatcher implements Matcher {
 
     @Override
     public boolean match(Object matchValue, String bucketingKey, Map<String, Object> attributes, EvaluationContext evaluationContext) {
-        // Never answer false without data: a silent false would assign the wrong treatment.
-        throw new UnsupportedOperationException("Large segment evaluation is not available yet: " + _largeSegmentName);
+        if (WARNED.add(_largeSegmentName)) {
+            _log.warn("Large segment '{}' is used by a feature flag but large segment evaluation is not available yet: "
+                    + "every key is treated as not a member.", _largeSegmentName);
+        }
+        return false;
     }
 
     public String getLargeSegmentName() {
