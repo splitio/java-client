@@ -66,7 +66,7 @@ public class DefaultTokenSourceTest {
     }
 
     @Test
-    public void olderOrEqualGrantNeverReplacesCurrent() throws Exception {
+    public void olderOrEqualGrantNeverReplacesCurrentAndStaleRefreshFails() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         DefaultTokenSource source = new DefaultTokenSource(() -> {
             int call = calls.incrementAndGet();
@@ -75,10 +75,20 @@ public class DefaultTokenSourceTest {
         }, new MutableClock(0), 60);
 
         Grant initial = source.current();
-        Assert.assertSame(initial, source.refresh(initial));
-        Assert.assertSame(initial, source.refresh(initial));
+        assertStaleToken(source, initial);
+        assertStaleToken(source, initial);
         Assert.assertSame(initial, source.current());
         Assert.assertEquals(3, calls.get());
+    }
+
+    private static void assertStaleToken(DefaultTokenSource source, Grant stale) throws Exception {
+        try {
+            source.refresh(stale);
+            Assert.fail("expected AuthError");
+        } catch (AuthError error) {
+            Assert.assertEquals("stale_token", error.reason());
+            Assert.assertTrue(error.retryable());
+        }
     }
 
     @Test

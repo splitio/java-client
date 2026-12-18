@@ -6,6 +6,8 @@ import io.split.engine.evaluator.EvaluatorImp;
 import io.split.engine.evaluator.Labels;
 import io.split.engine.matchers.LargeSegmentMatcher;
 import io.split.engine.matchers.LargeSegmentNotReadyException;
+import io.split.service.CustomHttpModule;
+import io.split.service.SplitHttpClient;
 import io.split.storages.enums.OperationMode;
 import io.split.storages.memory.InMemoryLargeSegmentStorage;
 import org.apache.log4j.Logger;
@@ -17,6 +19,9 @@ import org.mockito.Mockito;
 import pluggable.CustomStorageWrapper;
 
 import java.io.FileInputStream;
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.net.URL;
@@ -69,6 +74,29 @@ public class SplitFactoryLargeSegmentTest {
     }
 
     @Test
+    public void alternativeHttpModuleStillBuildsMtlsContextForSse() throws Exception {
+        CountingInputStream keyStore = new CountingInputStream(
+                new FileInputStream("src/test/resources/keyStore.p12"));
+        CustomHttpModule module = Mockito.mock(CustomHttpModule.class);
+        Mockito.when(module.createClient(Mockito.anyString(), Mockito.any(), Mockito.any()))
+                .thenReturn(Mockito.mock(SplitHttpClient.class));
+        SplitClientConfig config = SplitClientConfig.builder()
+                .streamingEnabled(false)
+                .alternativeHTTPModule(module)
+                .proxyConfiguration(ProxyConfiguration.builder()
+                        .url(new URL("http://proxy-name:6060"))
+                        .mtls(keyStore, "split")
+                        .build())
+                .build();
+        SplitFactoryImpl factory = new SplitFactoryImpl(API_KEY, config);
+        try {
+            Assert.assertTrue(keyStore._bytesRead > 0);
+        } finally {
+            factory.destroy();
+        }
+    }
+
+    @Test
     public void disabledAndUnsetEnginesDoNotCreateStorage() throws Exception {
         SplitClientConfig disabled = SplitClientConfig.builder()
                 .largeSegments(LargeSegmentsConfig.builder().enabled(false).engine(LargeSegmentsConfig.ENGINE_MEMORY).build())
@@ -112,6 +140,32 @@ public class SplitFactoryLargeSegmentTest {
             }
         } finally {
             factory.destroy();
+        }
+    }
+
+    private static final class CountingInputStream extends FilterInputStream {
+        private long _bytesRead;
+
+        private CountingInputStream(InputStream input) {
+            super(input);
+        }
+
+        @Override
+        public int read() throws IOException {
+            int value = super.read();
+            if (value >= 0) {
+                _bytesRead++;
+            }
+            return value;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int count = super.read(buffer, offset, length);
+            if (count > 0) {
+                _bytesRead += count;
+            }
+            return count;
         }
     }
 

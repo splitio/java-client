@@ -1,5 +1,6 @@
 package io.split.client.largesegments;
 
+import io.split.auth.AuthError;
 import io.split.auth.Grant;
 import io.split.auth.TokenSource;
 import okhttp3.mockwebserver.MockResponse;
@@ -74,6 +75,30 @@ public class LargeSegmentHttpClientTest {
             Assert.assertEquals(2, server.getRequestCount());
             Mockito.verify(tokens).refresh(stale);
             Mockito.verify(tokens).current();
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void staleRefreshFailureDoesNotRetryRejectedGrant() throws Exception {
+        try (MockWebServer server = new MockWebServer();
+             CloseableHttpClient apache = rawApacheClient()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(401));
+            TokenSource tokens = Mockito.mock(TokenSource.class);
+            Grant stale = new Grant("stale-jwt", 1000, null);
+            Mockito.when(tokens.current()).thenReturn(stale);
+            Mockito.when(tokens.refresh(stale)).thenThrow(new AuthError("stale_token", true));
+            LargeSegmentHttpClient client = new LargeSegmentHttpClient(apache, tokens);
+
+            try {
+                client.get(server.url("/rfd").uri());
+                Assert.fail("expected AuthError");
+            } catch (AuthError error) {
+                Assert.assertEquals("stale_token", error.reason());
+            }
+            Assert.assertEquals(1, server.getRequestCount());
+            Mockito.verify(tokens).refresh(stale);
             server.shutdown();
         }
     }

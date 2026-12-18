@@ -51,7 +51,11 @@ public final class DefaultTokenSource implements TokenSource {
             if (_current != null && _current != stale) {
                 return _current;
             }
-            return fetchLocked();
+            Grant refreshed = fetchLocked();
+            if (refreshed == stale) {
+                throw new AuthError("stale_token", true);
+            }
+            return refreshed;
         }
     }
 
