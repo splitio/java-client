@@ -78,6 +78,7 @@ public class SplitClientConfig {
     private final String _segmentDirectory;
     private final IntegrationsConfig _integrationsConfig;
     private final boolean _streamingEnabled;
+    private final LargeSegmentsConfig _largeSegmentsConfig;
     private final int _authRetryBackoffBase;
     private final int _streamingReconnectBackoffBase;
     private final String _authServiceURL;
@@ -147,6 +148,7 @@ public class SplitClientConfig {
                               String segmentDirectory,
                               IntegrationsConfig integrationsConfig,
                               boolean streamingEnabled,
+                              LargeSegmentsConfig largeSegmentsConfig,
                               int authRetryBackoffBase,
                               int streamingReconnectBackoffBase,
                               String authServiceURL,
@@ -202,6 +204,7 @@ public class SplitClientConfig {
         _segmentDirectory = segmentDirectory;
         _integrationsConfig = integrationsConfig;
         _streamingEnabled = streamingEnabled;
+        _largeSegmentsConfig = largeSegmentsConfig;
         _authRetryBackoffBase = authRetryBackoffBase;
         _streamingReconnectBackoffBase = streamingReconnectBackoffBase;
         _authServiceURL = authServiceURL;
@@ -368,6 +371,10 @@ public class SplitClientConfig {
         return _streamingEnabled;
     }
 
+    public LargeSegmentsConfig largeSegments() {
+        return _largeSegmentsConfig;
+    }
+
     public int authRetryBackoffBase() {
         return _authRetryBackoffBase;
     }
@@ -481,6 +488,7 @@ public class SplitClientConfig {
         private String _segmentDirectory = null;
         private IntegrationsConfig _integrationsConfig = null;
         private boolean _streamingEnabled = true;
+        private LargeSegmentsConfig _largeSegmentsConfig = LargeSegmentsConfig.builder().build();
         private int _authRetryBackoffBase = 1;
         private int _streamingReconnectBackoffBase = 1;
         private String _authServiceURL = AUTH_ENDPOINT;
@@ -898,6 +906,19 @@ public class SplitClientConfig {
         }
 
         /**
+         * Sets up large segments. By default large segments are enabled but have no engine, so none is evaluated.
+         * @param largeSegmentsConfig built with {@link LargeSegmentsConfig#builder()}
+         * @return this builder
+         */
+        public Builder largeSegments(LargeSegmentsConfig largeSegmentsConfig) {
+            if (largeSegmentsConfig == null) {
+                throw new IllegalArgumentException("largeSegments config must not be null");
+            }
+            _largeSegmentsConfig = largeSegmentsConfig;
+            return this;
+        }
+
+        /**
          * Set if refresh is enabled or not for localhost mode. Default is false.
          * @param localhostRefreshEnable
          * @return
@@ -1252,6 +1273,7 @@ public class SplitClientConfig {
                     _segmentDirectory,
                     _integrationsConfig,
                     _streamingEnabled,
+                    _largeSegmentsConfig,
                     _authRetryBackoffBase,
                     _streamingReconnectBackoffBase,
                     _authServiceURL,

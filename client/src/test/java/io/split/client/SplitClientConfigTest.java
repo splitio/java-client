@@ -384,4 +384,42 @@ public class SplitClientConfigTest {
         Assert.assertEquals("on", config.fallbackTreatments().getGlobalFallbackTreatment().getTreatment());
         Assert.assertEquals("off", config.fallbackTreatments().getByFlagFallbackTreatment().get("flag").getTreatment());
     }
+
+    // CFG-001
+    @Test
+    public void largeSegmentsDefaults() {
+        LargeSegmentsConfig config = SplitClientConfig.builder().build().largeSegments();
+
+        Assert.assertTrue(config.enabled());
+        Assert.assertNull(config.engine());
+        Assert.assertEquals(5_000_000L, config.memoryMaxKeys());
+        Assert.assertEquals(2, config.maxConcurrentSyncs());
+        Assert.assertEquals(5, config.maxConcurrentFetches());
+    }
+
+    // CFG-002
+    @Test
+    public void largeSegmentsConfigIsApplied() {
+        LargeSegmentsConfig largeSegments = LargeSegmentsConfig.builder()
+                .enabled(false)
+                .engine("memory")
+                .memoryMaxKeys(1000L)
+                .maxConcurrentSyncs(3)
+                .maxConcurrentFetches(7)
+                .build();
+
+        LargeSegmentsConfig config = SplitClientConfig.builder().largeSegments(largeSegments).build().largeSegments();
+
+        Assert.assertSame(largeSegments, config);
+        Assert.assertFalse(config.enabled());
+        Assert.assertEquals("memory", config.engine());
+        Assert.assertEquals(1000L, config.memoryMaxKeys());
+        Assert.assertEquals(3, config.maxConcurrentSyncs());
+        Assert.assertEquals(7, config.maxConcurrentFetches());
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void largeSegmentsConfigCannotBeNull() {
+        SplitClientConfig.builder().largeSegments(null);
+    }
 }
