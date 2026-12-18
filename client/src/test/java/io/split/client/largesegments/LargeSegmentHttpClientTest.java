@@ -1,0 +1,184 @@
+package io.split.client.largesegments;
+
+import io.split.auth.Grant;
+import io.split.auth.TokenSource;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
+import okio.Buffer;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.core5.http.HttpHeaders;
+import org.apache.hc.core5.http.message.BasicClassicHttpResponse;
+import org.junit.Assert;
+import org.junit.Test;
+import org.mockito.Mockito;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.GZIPOutputStream;
+
+public class LargeSegmentHttpClientTest {
+
+    @Test
+    public void gzipBytesAreRawAndRequestHasOnlyBearerJwt() throws Exception {
+        byte[] gzip = gzip("raw-content");
+        try (MockWebServer server = new MockWebServer();
+             CloseableHttpClient apache = rawApacheClient()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200)
+                    .setHeader("Content-Encoding", "gzip")
+                    .setHeader("Content-Type", "application/gzip")
+                    .setBody(new Buffer().write(gzip)));
+            TokenSource tokens = Mockito.mock(TokenSource.class);
+            Mockito.when(tokens.current()).thenReturn(new Grant("jwt-one", 2000, null));
+            LargeSegmentHttpClient client = new LargeSegmentHttpClient(apache, tokens);
+
+            try (LargeSegmentHttpResponse response = client.get(server.url("/content").uri())) {
+                Assert.assertArrayEquals(gzip, bytes(response.body()));
+            }
+            RecordedRequest request = server.takeRequest();
+            Assert.assertEquals("Bearer jwt-one", request.getHeader(HttpHeaders.AUTHORIZATION));
+            Assert.assertNull(request.getHeader("SplitSDKAuthorization"));
+            Assert.assertNull(request.getHeader("SplitSDKClientKey"));
+            Assert.assertNull(request.getHeader("X-Custom-Decorator"));
+            Assert.assertNull(request.getHeader(HttpHeaders.ACCEPT_ENCODING));
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void firstUnauthorizedConditionallyRefreshesAndRetriesOnce() throws Exception {
+        try (MockWebServer server = new MockWebServer();
+             CloseableHttpClient apache = rawApacheClient()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(401));
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("ok"));
+            TokenSource tokens = Mockito.mock(TokenSource.class);
+            Grant stale = new Grant("stale-jwt", 1000, null);
+            Grant refreshed = new Grant("new-jwt", 2000, null);
+            Mockito.when(tokens.current()).thenReturn(stale);
+            Mockito.when(tokens.refresh(stale)).thenReturn(refreshed);
+            LargeSegmentHttpClient client = new LargeSegmentHttpClient(apache, tokens);
+
+            try (LargeSegmentHttpResponse response = client.get(server.url("/rfd").uri())) {
+                Assert.assertEquals("ok", new String(bytes(response.body()), StandardCharsets.UTF_8));
+            }
+            Assert.assertEquals("Bearer stale-jwt", server.takeRequest().getHeader(HttpHeaders.AUTHORIZATION));
+            Assert.assertEquals("Bearer new-jwt", server.takeRequest().getHeader(HttpHeaders.AUTHORIZATION));
+            Assert.assertEquals(2, server.getRequestCount());
+            Mockito.verify(tokens).refresh(stale);
+            Mockito.verify(tokens).current();
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void secondUnauthorizedFailsAndClosesBothResponses() throws Exception {
+        CloseableHttpClient apache = Mockito.mock(CloseableHttpClient.class);
+        AtomicInteger firstClosed = new AtomicInteger();
+        AtomicInteger secondClosed = new AtomicInteger();
+        CloseableHttpResponse first = response(401, firstClosed);
+        CloseableHttpResponse second = response(401, secondClosed);
+        Mockito.when(apache.execute(Mockito.anyObject())).thenReturn(first, second);
+        TokenSource tokens = Mockito.mock(TokenSource.class);
+        Grant stale = new Grant("stale-jwt", 1000, null);
+        Mockito.when(tokens.current()).thenReturn(stale);
+        Mockito.when(tokens.refresh(stale)).thenReturn(new Grant("new-jwt", 2000, null));
+        LargeSegmentHttpClient client = new LargeSegmentHttpClient(apache, tokens);
+
+        try {
+            client.get(URI.create("https://example.test/rfd"));
+            Assert.fail("expected LargeSegmentHttpException");
+        } catch (LargeSegmentHttpException error) {
+            Assert.assertEquals(401, error.statusCode());
+        }
+        Mockito.verify(tokens).refresh(stale);
+        Assert.assertEquals(1, firstClosed.get());
+        Assert.assertEquals(1, secondClosed.get());
+    }
+
+    @Test
+    public void nonSuccessClosesResponseAndSuccessClosesWithCaller() throws Exception {
+        CloseableHttpClient apache = Mockito.mock(CloseableHttpClient.class);
+        AtomicInteger failureClosed = new AtomicInteger();
+        AtomicInteger successClosed = new AtomicInteger();
+        CloseableHttpResponse failure = response(500, failureClosed);
+        CloseableHttpResponse success = response(200, successClosed);
+        Mockito.when(apache.execute(Mockito.anyObject())).thenReturn(failure, success);
+        TokenSource tokens = Mockito.mock(TokenSource.class);
+        Mockito.when(tokens.current()).thenReturn(new Grant("jwt", 2000, null));
+        LargeSegmentHttpClient client = new LargeSegmentHttpClient(apache, tokens);
+
+        try {
+            client.get(URI.create("https://example.test/failure"));
+            Assert.fail("expected LargeSegmentHttpException");
+        } catch (LargeSegmentHttpException error) {
+            Assert.assertEquals(500, error.statusCode());
+        }
+        Assert.assertEquals(1, failureClosed.get());
+
+        LargeSegmentHttpResponse response = client.get(URI.create("https://example.test/success"));
+        Assert.assertEquals(0, successClosed.get());
+        response.close();
+        Assert.assertEquals(1, successClosed.get());
+        client.close();
+        Mockito.verify(apache).close();
+    }
+
+    @Test
+    public void redirectsAreNotFollowed() throws Exception {
+        try (MockWebServer server = new MockWebServer();
+             CloseableHttpClient apache = rawApacheClient()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(302).setHeader("Location", server.url("/other")));
+            TokenSource tokens = Mockito.mock(TokenSource.class);
+            Mockito.when(tokens.current()).thenReturn(new Grant("jwt", 2000, null));
+            LargeSegmentHttpClient client = new LargeSegmentHttpClient(apache, tokens);
+            try {
+                client.get(server.url("/original").uri());
+                Assert.fail("expected LargeSegmentHttpException");
+            } catch (LargeSegmentHttpException error) {
+                Assert.assertEquals(302, error.statusCode());
+            }
+            Assert.assertEquals(1, server.getRequestCount());
+            server.shutdown();
+        }
+    }
+
+    private static CloseableHttpClient rawApacheClient() {
+        return HttpClients.custom()
+                .disableContentCompression()
+                .disableAutomaticRetries()
+                .disableRedirectHandling()
+                .build();
+    }
+
+    private static CloseableHttpResponse response(int status, AtomicInteger closed) {
+        return CloseableHttpResponse.create(new BasicClassicHttpResponse(status),
+                (response, mode) -> closed.incrementAndGet());
+    }
+
+    private static byte[] gzip(String value) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(output)) {
+            gzip.write(value.getBytes(StandardCharsets.UTF_8));
+        }
+        return output.toByteArray();
+    }
+
+    private static byte[] bytes(InputStream input) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[128];
+        int read;
+        while ((read = input.read(buffer)) != -1) {
+            output.write(buffer, 0, read);
+        }
+        return output.toByteArray();
+    }
+}

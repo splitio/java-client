@@ -1,5 +1,6 @@
 package io.split.client;
 
+import io.split.client.dtos.ProxyConfiguration;
 import io.split.engine.evaluator.EvaluationContext;
 import io.split.engine.evaluator.EvaluatorImp;
 import io.split.engine.evaluator.Labels;
@@ -7,12 +8,18 @@ import io.split.engine.matchers.LargeSegmentMatcher;
 import io.split.engine.matchers.LargeSegmentNotReadyException;
 import io.split.storages.enums.OperationMode;
 import io.split.storages.memory.InMemoryLargeSegmentStorage;
+import org.apache.log4j.Logger;
+import org.apache.log4j.SimpleLayout;
+import org.apache.log4j.WriterAppender;
 import org.junit.Assert;
 import org.junit.Test;
 import org.mockito.Mockito;
 import pluggable.CustomStorageWrapper;
 
+import java.io.FileInputStream;
+import java.io.StringWriter;
 import java.lang.reflect.Field;
+import java.net.URL;
 
 public class SplitFactoryLargeSegmentTest {
     private static final String API_KEY = "large-segments-test";
@@ -25,8 +32,39 @@ public class SplitFactoryLargeSegmentTest {
         SplitFactoryImpl factory = new SplitFactoryImpl(API_KEY, config);
         try {
             Assert.assertTrue(evaluationContext(factory).getLargeSegmentStorage() instanceof InMemoryLargeSegmentStorage);
+            Assert.assertNotNull(field(factory, "_largeSegmentTokenSource"));
+            Assert.assertNotNull(field(factory, "_largeSegmentHttpClient"));
+            Assert.assertNotNull(field(factory, "_largeSegmentRfdClient"));
         } finally {
             factory.destroy();
+        }
+    }
+
+    @Test
+    public void memoryEngineSharesMtlsContextWithMainClient() throws Exception {
+        Logger logger = Logger.getLogger(SplitFactoryImpl.class);
+        StringWriter output = new StringWriter();
+        WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        logger.addAppender(appender);
+        SplitFactoryImpl factory = null;
+        try {
+            SplitClientConfig config = SplitClientConfig.builder()
+                    .largeSegments(LargeSegmentsConfig.builder().engine(LargeSegmentsConfig.ENGINE_MEMORY).build())
+                    .proxyConfiguration(ProxyConfiguration.builder()
+                            .url(new URL("http://proxy-name:6060"))
+                            .mtls(new FileInputStream("src/test/resources/keyStore.p12"), "split")
+                            .build())
+                    .build();
+            factory = new SplitFactoryImpl(API_KEY, config);
+            Assert.assertNotNull(field(factory, "_splitHttpClient"));
+            Assert.assertNotNull(field(factory, "_largeSegmentHttpClient"));
+            Assert.assertFalse(output.toString().contains("Ignoring p12 mTLS config"));
+        } finally {
+            if (factory != null) {
+                factory.destroy();
+            }
+            logger.removeAppender(appender);
+            appender.close();
         }
     }
 
@@ -63,6 +101,9 @@ public class SplitFactoryLargeSegmentTest {
         try {
             EvaluationContext evaluationContext = evaluationContext(factory);
             Assert.assertNull(evaluationContext.getLargeSegmentStorage());
+            Assert.assertNull(field(factory, "_largeSegmentTokenSource"));
+            Assert.assertNull(field(factory, "_largeSegmentHttpClient"));
+            Assert.assertNull(field(factory, "_largeSegmentRfdClient"));
             try {
                 new LargeSegmentMatcher("vip").match("key", null, null, evaluationContext);
                 Assert.fail("expected LargeSegmentNotReadyException");
@@ -72,6 +113,12 @@ public class SplitFactoryLargeSegmentTest {
         } finally {
             factory.destroy();
         }
+    }
+
+    private static Object field(SplitFactoryImpl factory, String name) throws Exception {
+        Field field = SplitFactoryImpl.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(factory);
     }
 
     private static EvaluationContext evaluationContext(SplitFactoryImpl factory) throws Exception {

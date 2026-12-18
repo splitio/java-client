@@ -1,0 +1,184 @@
+package io.split.client.largesegments;
+
+import io.split.auth.Grant;
+import io.split.auth.TokenSource;
+import io.split.client.dtos.LargeSegmentDefinitionV2;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.SocketPolicy;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.junit.Assert;
+import org.junit.Test;
+import org.mockito.Mockito;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+
+public class LargeSegmentRfdClientTest {
+    private static final String EMPTY_DEFINITION = "{\"v\":\"2.0\",\"t\":\"LS_EMPTY\",\"cn\":42}";
+
+    @Test
+    public void successParsesDtoAndUriBuilderEncodesNameAndOptionalSince() throws Exception {
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(EMPTY_DEFINITION));
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(EMPTY_DEFINITION));
+            LargeSegmentRfdClient client = client(server, apache);
+
+            RfdResult.Success result = (RfdResult.Success) client.fetch("vip /%?# ü", 42L);
+            Assert.assertEquals(42, result.definition().changeNumber);
+            Assert.assertEquals(LargeSegmentDefinitionV2.TYPE_EMPTY, result.definition().type);
+            Assert.assertEquals("/v2/largeSegmentDefinition/vip%20%2F%25%3F%23%20%C3%BC?since=42",
+                    server.takeRequest().getPath());
+
+            Assert.assertTrue(client.fetch("plain") instanceof RfdResult.Success);
+            Assert.assertEquals("/v2/largeSegmentDefinition/plain", server.takeRequest().getPath());
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void statusesMapToTypedOutcomes() throws Exception {
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            LargeSegmentRfdClient client = client(server, apache);
+
+            server.enqueue(new MockResponse().setResponseCode(304));
+            Assert.assertTrue(client.fetch("segment") instanceof RfdResult.NotModified);
+            server.enqueue(new MockResponse().setResponseCode(403));
+            Assert.assertTrue(client.fetch("segment") instanceof RfdResult.Forbidden);
+            server.enqueue(new MockResponse().setResponseCode(404));
+            Assert.assertTrue(client.fetch("segment") instanceof RfdResult.NotFound);
+
+            server.enqueue(new MockResponse().setResponseCode(429).setHeader("Retry-After", "17"));
+            RfdResult.RetryableError throttled = (RfdResult.RetryableError) client.fetch("segment");
+            Assert.assertEquals(429, throttled.statusCode().intValue());
+            Assert.assertEquals(17, throttled.retryAfter().delaySeconds().longValue());
+            Assert.assertEquals("17", throttled.retryAfter().value());
+
+            server.enqueue(new MockResponse().setResponseCode(503));
+            Assert.assertTrue(client.fetch("segment") instanceof RfdResult.RetryableError);
+            server.enqueue(new MockResponse().setResponseCode(502));
+            RfdResult.RetryableError badGateway = (RfdResult.RetryableError) client.fetch("segment");
+            Assert.assertEquals(502, badGateway.statusCode().intValue());
+
+            server.enqueue(new MockResponse().setResponseCode(400));
+            RfdResult.Failure badRequest = (RfdResult.Failure) client.fetch("segment");
+            Assert.assertEquals(400, badRequest.statusCode().intValue());
+            server.enqueue(new MockResponse().setResponseCode(204));
+            Assert.assertTrue(client.fetch("segment") instanceof RfdResult.Failure);
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void httpDateRetryAfterIsMetadataAndDoesNotSleep() throws Exception {
+        Instant now = Instant.parse("2026-12-18T00:00:00Z");
+        String retryAt = DateTimeFormatter.RFC_1123_DATE_TIME.format(now.plusSeconds(15).atZone(ZoneOffset.UTC));
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(503).setHeader("Retry-After", retryAt));
+            LargeSegmentHttpClient httpClient = new LargeSegmentHttpClient(apache, tokens());
+            LargeSegmentRfdClient client = new LargeSegmentRfdClient(server.url("/").uri(), httpClient,
+                    Clock.fixed(now, ZoneOffset.UTC));
+
+            long started = System.nanoTime();
+            RfdResult.RetryableError result = (RfdResult.RetryableError) client.fetch("segment");
+            Assert.assertEquals(15, result.retryAfter().delaySeconds().longValue());
+            Assert.assertEquals(retryAt, result.retryAfter().value());
+            Assert.assertTrue((System.nanoTime() - started) < 5_000_000_000L);
+
+            server.enqueue(new MockResponse().setResponseCode(503).setHeader("Retry-After",
+                    DateTimeFormatter.RFC_1123_DATE_TIME.format(now.minusSeconds(1).atZone(ZoneOffset.UTC))));
+            RfdResult.RetryableError past = (RfdResult.RetryableError) client.fetch("segment");
+            Assert.assertEquals(0, past.retryAfter().delaySeconds().longValue());
+            server.enqueue(new MockResponse().setResponseCode(503).setHeader("Retry-After", "invalid"));
+            RfdResult.RetryableError invalid = (RfdResult.RetryableError) client.fetch("segment");
+            Assert.assertNull(invalid.retryAfter().delaySeconds());
+            Assert.assertEquals("invalid", invalid.retryAfter().value());
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void malformedDtoAndValidationErrorsAreDistinctFromNetwork() throws Exception {
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            LargeSegmentRfdClient client = client(server, apache);
+
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("not-json"));
+            RfdResult.InvalidDefinition malformed = (RfdResult.InvalidDefinition) client.fetch("segment");
+            Assert.assertEquals(LargeSegmentDefinitionV2.DTO_MALFORMED, malformed.reason());
+            Assert.assertNotNull(malformed.cause());
+
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(
+                    "{\"v\":\"3.0\",\"t\":\"LS_EMPTY\",\"cn\":42}"));
+            Assert.assertEquals(LargeSegmentDefinitionV2.DTO_VERSION,
+                    ((RfdResult.InvalidDefinition) client.fetch("segment")).reason());
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(
+                    "{\"v\":\"2.0\",\"t\":\"UNKNOWN\",\"cn\":42}"));
+            Assert.assertEquals(LargeSegmentDefinitionV2.DTO_TYPE,
+                    ((RfdResult.InvalidDefinition) client.fetch("segment")).reason());
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(
+                    "{\"v\":\"2.0\",\"t\":\"LS_NEW_DEFINITION\",\"cn\":42}"));
+            Assert.assertEquals(LargeSegmentDefinitionV2.DTO_MALFORMED,
+                    ((RfdResult.InvalidDefinition) client.fetch("segment")).reason());
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(EMPTY_DEFINITION + "{}"));
+            Assert.assertEquals(LargeSegmentDefinitionV2.DTO_MALFORMED,
+                    ((RfdResult.InvalidDefinition) client.fetch("segment")).reason());
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void midBodyConnectionFailureIsRetryable() throws Exception {
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(EMPTY_DEFINITION)
+                    .setHeader("Content-Length", EMPTY_DEFINITION.length() + 10)
+                    .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY));
+            LargeSegmentRfdClient client = client(server, apache);
+
+            RfdResult.RetryableError result = (RfdResult.RetryableError) client.fetch("segment");
+            Assert.assertEquals("network", result.reason());
+            Assert.assertNotNull(result.cause());
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void connectionFailureIsRetryable() throws Exception {
+        MockWebServer server = new MockWebServer();
+        server.start();
+        String endpoint = server.url("/").toString();
+        server.shutdown();
+        try (CloseableHttpClient apache = apache()) {
+            LargeSegmentRfdClient client = new LargeSegmentRfdClient(java.net.URI.create(endpoint),
+                    new LargeSegmentHttpClient(apache, tokens()));
+            RfdResult.RetryableError result = (RfdResult.RetryableError) client.fetch("segment");
+            Assert.assertEquals("network", result.reason());
+            Assert.assertNotNull(result.cause());
+        }
+    }
+
+    private static LargeSegmentRfdClient client(MockWebServer server, CloseableHttpClient apache) {
+        return new LargeSegmentRfdClient(server.url("/").uri(), new LargeSegmentHttpClient(apache, tokens()));
+    }
+
+    private static TokenSource tokens() {
+        TokenSource tokens = Mockito.mock(TokenSource.class);
+        try {
+            Mockito.when(tokens.current()).thenReturn(new Grant("jwt", 2000, null));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        return tokens;
+    }
+
+    private static CloseableHttpClient apache() {
+        return HttpClients.custom().disableContentCompression().disableAutomaticRetries().disableRedirectHandling().build();
+    }
+}

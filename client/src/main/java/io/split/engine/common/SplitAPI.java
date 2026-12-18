@@ -1,6 +1,7 @@
 package io.split.engine.common;
 
 import io.split.client.RequestDecorator;
+import io.split.client.largesegments.LargeSegmentHttpClient;
 import io.split.service.SplitHttpClient;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.slf4j.Logger;
@@ -11,17 +12,25 @@ public class SplitAPI {
     private final SplitHttpClient _httpClient;
     private final CloseableHttpClient _sseHttpClient;
     private final RequestDecorator _requestDecorator;
+    private final LargeSegmentHttpClient _largeSegmentHttpClient;
     private static final Logger _log = LoggerFactory.getLogger(SplitAPI.class);
 
-    private SplitAPI(SplitHttpClient httpClient, CloseableHttpClient sseHttpClient, RequestDecorator requestDecorator) {
+    private SplitAPI(SplitHttpClient httpClient, CloseableHttpClient sseHttpClient, RequestDecorator requestDecorator,
+                     LargeSegmentHttpClient largeSegmentHttpClient) {
         _httpClient = httpClient;
         _sseHttpClient = sseHttpClient;
         _requestDecorator = requestDecorator;
+        _largeSegmentHttpClient = largeSegmentHttpClient;
     }
 
     public static SplitAPI build(SplitHttpClient httpClient, CloseableHttpClient sseHttpClient,
             RequestDecorator requestDecorator) {
-        return new SplitAPI(httpClient, sseHttpClient, requestDecorator);
+        return new SplitAPI(httpClient, sseHttpClient, requestDecorator, null);
+    }
+
+    public static SplitAPI build(SplitHttpClient httpClient, CloseableHttpClient sseHttpClient,
+            RequestDecorator requestDecorator, LargeSegmentHttpClient largeSegmentHttpClient) {
+        return new SplitAPI(httpClient, sseHttpClient, requestDecorator, largeSegmentHttpClient);
     }
 
     public SplitHttpClient getHttpClient() {
@@ -46,6 +55,13 @@ public class SplitAPI {
             _sseHttpClient.close();
         } catch (Exception e) {
             _log.error("Error trying to close sseHttpClient", e);
+        }
+        if (_largeSegmentHttpClient != null) {
+            try {
+                _largeSegmentHttpClient.close();
+            } catch (Exception e) {
+                _log.error("Error trying to close large segments http client", e);
+            }
         }
     }
 }

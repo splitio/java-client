@@ -1,0 +1,94 @@
+package io.split.auth;
+
+import com.google.gson.JsonObject;
+import io.split.client.RequestDecorator;
+import io.split.client.SplitClientConfig;
+import io.split.client.utils.SDKMetadata;
+import io.split.service.SplitHttpClientImpl;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.lang.reflect.Field;
+
+public class V3AuthTokenFetcherTest {
+
+    @Test
+    public void customEndpointIsUsedVerbatimWithSdkCapabilityOnly() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(
+                    "{\"token\":\"jwt-value\",\"config\":{\"streaming\":{\"enabled\":false}}}"));
+            String endpoint = server.url("/custom/v3/auth?existing=yes").toString();
+            try (SplitHttpClientImpl httpClient = SplitHttpClientImpl.create(
+                    HttpClients.custom().disableAutomaticRetries().build(),
+                    new RequestDecorator(null), "sdk-key", new SDKMetadata("java-test", "ip", "machine"))) {
+                TokenSource.TokenResponse response = new V3AuthTokenFetcher(httpClient, endpoint).fetch();
+
+                Assert.assertEquals("jwt-value", response.jwt());
+                Assert.assertTrue(response.response() instanceof JsonObject);
+                Assert.assertFalse(((JsonObject) response.response()).getAsJsonObject("config")
+                        .getAsJsonObject("streaming").get("enabled").getAsBoolean());
+                RecordedRequest request = server.takeRequest();
+                Assert.assertEquals("/custom/v3/auth?existing=yes&capabilities=sdk", request.getPath());
+                Assert.assertFalse(request.getPath().contains("s=1.3"));
+                Assert.assertEquals("Bearer sdk-key", request.getHeader("Authorization"));
+            } finally {
+                server.shutdown();
+            }
+        }
+    }
+
+    @Test
+    public void onlyDefaultV2EndpointMapsToV3() throws Exception {
+        try (SplitHttpClientImpl httpClient = SplitHttpClientImpl.create(
+                HttpClients.custom().disableAutomaticRetries().build(),
+                new RequestDecorator(null), "sdk-key", new SDKMetadata("java-test", "ip", "machine"))) {
+            V3AuthTokenFetcher defaults = new V3AuthTokenFetcher(httpClient, SplitClientConfig.AUTH_ENDPOINT);
+            V3AuthTokenFetcher custom = new V3AuthTokenFetcher(httpClient, "https://proxy.example/custom-auth");
+            Assert.assertEquals(V3AuthTokenFetcher.DEFAULT_V3_AUTH_ENDPOINT, endpoint(defaults));
+            Assert.assertEquals("https://proxy.example/custom-auth", endpoint(custom));
+        }
+    }
+
+    @Test
+    public void authErrorsExposeReasonAndRetryability() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            try (SplitHttpClientImpl httpClient = SplitHttpClientImpl.create(
+                    HttpClients.custom().disableAutomaticRetries().build(),
+                    new RequestDecorator(null), "sdk-key", new SDKMetadata("java-test", "ip", "machine"))) {
+                V3AuthTokenFetcher fetcher = new V3AuthTokenFetcher(httpClient, server.url("/auth").toString());
+                server.enqueue(new MockResponse().setResponseCode(401));
+                assertAuthError(fetcher, "http_401", false);
+                server.enqueue(new MockResponse().setResponseCode(429));
+                assertAuthError(fetcher, "http_429", true);
+                server.enqueue(new MockResponse().setResponseCode(503));
+                assertAuthError(fetcher, "http_503", true);
+                server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+                assertAuthError(fetcher, "invalid_response", false);
+            } finally {
+                server.shutdown();
+            }
+        }
+    }
+
+    private static void assertAuthError(TokenSource.Fetcher fetcher, String reason, boolean retryable) {
+        try {
+            fetcher.fetch();
+            Assert.fail("expected AuthError");
+        } catch (AuthError error) {
+            Assert.assertEquals(reason, error.reason());
+            Assert.assertEquals(retryable, error.retryable());
+        }
+    }
+
+    private static String endpoint(V3AuthTokenFetcher fetcher) throws Exception {
+        Field field = V3AuthTokenFetcher.class.getDeclaredField("_endpoint");
+        field.setAccessible(true);
+        return field.get(fetcher).toString();
+    }
+}

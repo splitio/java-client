@@ -1,6 +1,9 @@
 package io.split.client;
 
 import com.google.common.io.Files;
+import io.split.auth.DefaultTokenSource;
+import io.split.auth.TokenSource;
+import io.split.auth.V3AuthTokenFetcher;
 import io.split.client.dtos.BearerCredentialsProvider;
 import io.split.client.dtos.FallbackTreatmentCalculatorImp;
 import io.split.client.dtos.Metadata;
@@ -34,6 +37,8 @@ import io.split.client.interceptors.FlagSetsFilterImpl;
 import io.split.client.interceptors.GzipDecoderResponseInterceptor;
 import io.split.client.interceptors.GzipEncoderRequestInterceptor;
 import io.split.client.interceptors.SdkMetadataInterceptorFilter;
+import io.split.client.largesegments.LargeSegmentHttpClient;
+import io.split.client.largesegments.LargeSegmentRfdClient;
 import io.split.client.utils.FileInputStreamProvider;
 import io.split.client.utils.FileTypeEnum;
 import io.split.client.utils.InputStreamProvider;
@@ -180,6 +185,9 @@ public class SplitFactoryImpl implements SplitFactory {
     private final URI _rootTarget;
     private final URI _eventsRootTarget;
     private final UniqueKeysTracker _uniqueKeysTracker;
+    private final TokenSource _largeSegmentTokenSource;
+    private final LargeSegmentHttpClient _largeSegmentHttpClient;
+    private final LargeSegmentRfdClient _largeSegmentRfdClient;
     private RequestDecorator _requestDecorator;
 
     // Constructor for standalone mode
@@ -207,9 +215,14 @@ public class SplitFactoryImpl implements SplitFactory {
         _gates = new SDKReadinessGates();
 
         _requestDecorator = new RequestDecorator(config.customHeaderDecorator());
+        boolean largeSegmentsMemory = config.largeSegments().enabled()
+                && LargeSegmentsConfig.ENGINE_MEMORY.equals(config.largeSegments().engine());
+        SSLContext sslContext = config.alternativeHTTPModule() == null || largeSegmentsMemory
+                ? buildSSLContext(config)
+                : null;
         // HttpClient
         if (config.alternativeHTTPModule() == null) {
-            _splitHttpClient = buildSplitHttpClient(apiToken, config, _sdkMetadata, _requestDecorator);
+            _splitHttpClient = buildSplitHttpClient(apiToken, config, _sdkMetadata, _requestDecorator, sslContext);
         } else {
             _splitHttpClient = config.alternativeHTTPModule().createClient(apiToken, _sdkMetadata, _requestDecorator);
         }
@@ -224,9 +237,21 @@ public class SplitFactoryImpl implements SplitFactory {
         FlagSetsFilter flagSetsFilter = new FlagSetsFilterImpl(config.getSetsFilter());
         SplitCache splitCache = new InMemoryCacheImp(flagSetsFilter);
         LargeSegmentConsumerStorage largeSegmentStorage = null;
-        if (config.largeSegments().enabled() && LargeSegmentsConfig.ENGINE_MEMORY.equals(config.largeSegments().engine())) {
+        TokenSource largeSegmentTokenSource = null;
+        LargeSegmentHttpClient largeSegmentHttpClient = null;
+        LargeSegmentRfdClient largeSegmentRfdClient = null;
+        if (largeSegmentsMemory) {
             largeSegmentStorage = new InMemoryLargeSegmentStorage(config.largeSegments().memoryMaxKeys());
+            largeSegmentTokenSource = new DefaultTokenSource(
+                    new V3AuthTokenFetcher(_splitHttpClient, config.authServiceURL()));
+            largeSegmentTokenSource.onRefresh(_telemetryStorageProducer::recordTokenRefreshes);
+            largeSegmentHttpClient = new LargeSegmentHttpClient(buildLargeSegmentsHttpClient(config, sslContext),
+                    largeSegmentTokenSource);
+            largeSegmentRfdClient = new LargeSegmentRfdClient(_rootTarget, largeSegmentHttpClient);
         }
+        _largeSegmentTokenSource = largeSegmentTokenSource;
+        _largeSegmentHttpClient = largeSegmentHttpClient;
+        _largeSegmentRfdClient = largeSegmentRfdClient;
         ImpressionsStorage impressionsStorage = new InMemoryImpressionsStorage(config.impressionsQueueSize());
         _splitCache = splitCache;
         _segmentCache = segmentCache;
@@ -298,8 +323,8 @@ public class SplitFactoryImpl implements SplitFactory {
         // SyncManager
         SplitTasks splitTasks = SplitTasks.build(_splitSynchronizationTask, _segmentSynchronizationTaskImp,
                 _impressionsManager, _eventsTask, _telemetrySyncTask, _uniqueKeysTracker);
-        SplitAPI splitAPI = SplitAPI.build(_splitHttpClient, buildSSEdHttpClient(apiToken, config, _sdkMetadata),
-                _requestDecorator);
+        SplitAPI splitAPI = SplitAPI.build(_splitHttpClient, buildSSEdHttpClient(apiToken, config, _sdkMetadata, sslContext),
+                _requestDecorator, _largeSegmentHttpClient);
 
         _syncManager = SyncManagerImp.build(splitTasks, _splitFetcher, splitCache, splitAPI,
                 segmentCache, _gates, _telemetryStorageProducer, _telemetrySynchronizer, config, splitParser,
@@ -328,6 +353,9 @@ public class SplitFactoryImpl implements SplitFactory {
         _splitHttpClient = null;
         _rootTarget = null;
         _eventsRootTarget = null;
+        _largeSegmentTokenSource = null;
+        _largeSegmentHttpClient = null;
+        _largeSegmentRfdClient = null;
 
         Metadata metadata = new Metadata(config.ipAddressEnabled(), SplitClientConfig.splitSdkVersion);
         _userStorageWrapper = new UserStorageWrapper(customStorageWrapper);
@@ -433,6 +461,9 @@ public class SplitFactoryImpl implements SplitFactory {
         _rootTarget = null;
         _eventsRootTarget = null;
         _uniqueKeysTracker = null;
+        _largeSegmentTokenSource = null;
+        _largeSegmentHttpClient = null;
+        _largeSegmentRfdClient = null;
         _telemetryStorageProducer = new NoopTelemetryStorage();
 
         SegmentCache segmentCache = new SegmentCacheInMemoryImpl();
@@ -563,39 +594,15 @@ public class SplitFactoryImpl implements SplitFactory {
     protected static SplitHttpClient buildSplitHttpClient(String apiToken, SplitClientConfig config,
             SDKMetadata sdkMetadata, RequestDecorator requestDecorator)
             throws URISyntaxException, IOException {
+        return buildSplitHttpClient(apiToken, config, sdkMetadata, requestDecorator, buildSSLContext(config));
+    }
 
-        SSLContext sslContext = buildSSLContext(config);
-
-        SSLConnectionSocketFactory sslSocketFactory = SSLConnectionSocketFactoryBuilder.create()
-                .setSslContext(sslContext)
-                .setTlsVersions(TLS.V_1_1, TLS.V_1_2)
-                .build();
-
-        RequestConfig requestConfig = RequestConfig.custom()
-                .setConnectTimeout(Timeout.ofMilliseconds(config.connectionTimeout()))
-                .setCookieSpec(StandardCookieSpec.STRICT)
-                .build();
-
-        PoolingHttpClientConnectionManager cm = PoolingHttpClientConnectionManagerBuilder.create()
-                .setSSLSocketFactory(sslSocketFactory)
-                .setDefaultSocketConfig(SocketConfig.custom()
-                        .setSoTimeout(Timeout.ofMilliseconds(config.readTimeout()))
-                        .build())
-                .setValidateAfterInactivity(TimeValue.ofMilliseconds(config.validateAfterInactivityInMillis()))
-                .build();
-        cm.setMaxTotal(20);
-        cm.setDefaultMaxPerRoute(20);
-
-        HttpClientBuilder httpClientbuilder = HttpClients.custom()
-                .setConnectionManager(cm)
-                .setDefaultRequestConfig(requestConfig)
+    private static SplitHttpClient buildSplitHttpClient(String apiToken, SplitClientConfig config,
+            SDKMetadata sdkMetadata, RequestDecorator requestDecorator, SSLContext sslContext)
+            throws URISyntaxException, IOException {
+        HttpClientBuilder httpClientbuilder = buildBaseHttpClient(config, config.readTimeout(), sslContext)
                 .addRequestInterceptorLast(new GzipEncoderRequestInterceptor())
                 .addResponseInterceptorLast((new GzipDecoderResponseInterceptor()));
-
-        // Set up proxy is it exists
-        if (config.proxy() != null || config.proxyConfiguration() != null) {
-            httpClientbuilder = setupProxy(httpClientbuilder, config);
-        }
 
         return SplitHttpClientImpl.create(httpClientbuilder.build(),
                 requestDecorator,
@@ -603,13 +610,53 @@ public class SplitFactoryImpl implements SplitFactory {
                 sdkMetadata);
     }
 
+    private static CloseableHttpClient buildLargeSegmentsHttpClient(SplitClientConfig config, SSLContext sslContext)
+            throws IOException {
+        return buildBaseHttpClient(config, config.readTimeout(), sslContext)
+                .disableContentCompression()
+                .disableAutomaticRetries()
+                .disableRedirectHandling()
+                .build();
+    }
+
+    private static HttpClientBuilder buildBaseHttpClient(SplitClientConfig config, long readTimeout,
+                                                          SSLContext sslContext) throws IOException {
+        SSLConnectionSocketFactory sslSocketFactory = SSLConnectionSocketFactoryBuilder.create()
+                .setSslContext(sslContext)
+                .setTlsVersions(TLS.V_1_1, TLS.V_1_2)
+                .build();
+        RequestConfig requestConfig = RequestConfig.custom()
+                .setConnectTimeout(Timeout.ofMilliseconds(config.connectionTimeout()))
+                .setCookieSpec(StandardCookieSpec.STRICT)
+                .build();
+        PoolingHttpClientConnectionManager cm = PoolingHttpClientConnectionManagerBuilder.create()
+                .setSSLSocketFactory(sslSocketFactory)
+                .setDefaultSocketConfig(SocketConfig.custom()
+                        .setSoTimeout(Timeout.ofMilliseconds(readTimeout))
+                        .build())
+                .setValidateAfterInactivity(TimeValue.ofMilliseconds(config.validateAfterInactivityInMillis()))
+                .build();
+        cm.setMaxTotal(20);
+        cm.setDefaultMaxPerRoute(20);
+        HttpClientBuilder httpClientbuilder = HttpClients.custom()
+                .setConnectionManager(cm)
+                .setDefaultRequestConfig(requestConfig);
+        if (config.proxy() != null || config.proxyConfiguration() != null) {
+            httpClientbuilder = setupProxy(httpClientbuilder, config);
+        }
+        return httpClientbuilder;
+    }
+
     private static CloseableHttpClient buildSSEdHttpClient(String apiToken, SplitClientConfig config,
             SDKMetadata sdkMetadata) throws IOException {
+        return buildSSEdHttpClient(apiToken, config, sdkMetadata, buildSSLContext(config));
+    }
+
+    private static CloseableHttpClient buildSSEdHttpClient(String apiToken, SplitClientConfig config,
+            SDKMetadata sdkMetadata, SSLContext sslContext) throws IOException {
         RequestConfig requestConfig = RequestConfig.custom()
                 .setConnectTimeout(Timeout.ofMilliseconds(SSE_CONNECT_TIMEOUT))
                 .build();
-
-        SSLContext sslContext = buildSSLContext(config);
 
         SSLConnectionSocketFactory sslSocketFactory = SSLConnectionSocketFactoryBuilder.create()
                 .setSslContext(sslContext)
