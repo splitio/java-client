@@ -5,6 +5,8 @@ import io.split.client.RequestDecorator;
 import io.split.client.SplitClientConfig;
 import io.split.client.utils.SDKMetadata;
 import io.split.service.SplitHttpClientImpl;
+import io.split.telemetry.domain.enums.HTTPLatenciesEnum;
+import io.split.telemetry.domain.enums.LastSynchronizationRecordsEnum;
 import io.split.telemetry.storage.TelemetryRuntimeProducer;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -28,7 +30,8 @@ public class V3AuthTokenFetcherTest {
             try (SplitHttpClientImpl httpClient = SplitHttpClientImpl.create(
                     HttpClients.custom().disableAutomaticRetries().build(),
                     new RequestDecorator(null), "sdk-key", new SDKMetadata("java-test", "ip", "machine"))) {
-                TokenSource.TokenResponse response = new V3AuthTokenFetcher(httpClient, endpoint).fetch();
+                TelemetryRuntimeProducer telemetry = Mockito.mock(TelemetryRuntimeProducer.class);
+                TokenSource.TokenResponse response = new V3AuthTokenFetcher(httpClient, endpoint, telemetry).fetch();
 
                 Assert.assertEquals("jwt-value", response.jwt());
                 Assert.assertTrue(response.response() instanceof JsonObject);
@@ -37,6 +40,9 @@ public class V3AuthTokenFetcherTest {
                 RecordedRequest request = server.takeRequest();
                 Assert.assertEquals("/custom/v3/auth?existing=yes&capabilities=sdk", request.getPath());
                 Assert.assertFalse(request.getPath().contains("s=1.3"));
+                Mockito.verify(telemetry).recordSuccessfulSync(
+                        Mockito.eq(LastSynchronizationRecordsEnum.TOKEN), Mockito.anyLong());
+                Mockito.verify(telemetry).recordSyncLatency(Mockito.eq(HTTPLatenciesEnum.TOKEN), Mockito.anyLong());
                 Assert.assertEquals("Bearer sdk-key", request.getHeader("Authorization"));
             } finally {
                 server.shutdown();
@@ -74,6 +80,10 @@ public class V3AuthTokenFetcherTest {
                 server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
                 assertAuthError(fetcher, "invalid_response", false);
                 Mockito.verify(telemetry, Mockito.times(1)).recordAuthRejections();
+                Mockito.verify(telemetry, Mockito.never()).recordSuccessfulSync(
+                        Mockito.eq(LastSynchronizationRecordsEnum.TOKEN), Mockito.anyLong());
+                Mockito.verify(telemetry, Mockito.never()).recordSyncLatency(
+                        Mockito.eq(HTTPLatenciesEnum.TOKEN), Mockito.anyLong());
             } finally {
                 server.shutdown();
             }

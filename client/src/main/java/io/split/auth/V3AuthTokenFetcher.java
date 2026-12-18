@@ -6,6 +6,8 @@ import io.split.client.dtos.SplitHttpResponse;
 import io.split.client.utils.Json;
 import io.split.engine.common.FetchOptions;
 import io.split.service.SplitHttpClient;
+import io.split.telemetry.domain.enums.HTTPLatenciesEnum;
+import io.split.telemetry.domain.enums.LastSynchronizationRecordsEnum;
 import io.split.telemetry.storage.TelemetryRuntimeProducer;
 import org.apache.hc.core5.http.HttpStatus;
 import org.apache.hc.core5.net.URIBuilder;
@@ -36,6 +38,7 @@ public final class V3AuthTokenFetcher implements TokenSource.Fetcher {
 
     @Override
     public TokenSource.TokenResponse fetch() throws AuthError {
+        long initTime = System.currentTimeMillis();
         final SplitHttpResponse response;
         try {
             URI target = new URIBuilder(_endpoint).addParameter("capabilities", "sdk").build();
@@ -59,6 +62,11 @@ public final class V3AuthTokenFetcher implements TokenSource.Fetcher {
             String token = body.get("token").getAsString();
             if (token.isEmpty()) {
                 throw new IllegalArgumentException("token must not be empty");
+            }
+            if (_telemetry != null) {
+                long now = System.currentTimeMillis();
+                _telemetry.recordSuccessfulSync(LastSynchronizationRecordsEnum.TOKEN, now);
+                _telemetry.recordSyncLatency(HTTPLatenciesEnum.TOKEN, now - initTime);
             }
             return new TokenSource.TokenResponse(token, body);
         } catch (Exception e) {
