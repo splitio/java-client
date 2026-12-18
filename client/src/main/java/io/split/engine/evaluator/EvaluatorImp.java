@@ -9,6 +9,7 @@ import io.split.engine.experiments.ParsedCondition;
 import io.split.engine.experiments.ParsedSplit;
 import io.split.engine.splitter.Splitter;
 import io.split.grammar.Treatments;
+import io.split.storages.LargeSegmentConsumerStorage;
 import io.split.storages.RuleBasedSegmentCacheConsumer;
 import io.split.storages.SegmentCacheConsumer;
 import io.split.storages.SplitCacheConsumer;
@@ -35,9 +36,17 @@ public class EvaluatorImp implements Evaluator {
     public EvaluatorImp(SplitCacheConsumer splitCacheConsumer, SegmentCacheConsumer segmentCache,
                         RuleBasedSegmentCacheConsumer ruleBasedSegmentCacheConsumer,
                         FallbackTreatmentCalculator fallbackTreatmentCalculator) {
+        this(splitCacheConsumer, segmentCache, ruleBasedSegmentCacheConsumer, fallbackTreatmentCalculator, null);
+    }
+
+    public EvaluatorImp(SplitCacheConsumer splitCacheConsumer, SegmentCacheConsumer segmentCache,
+                        RuleBasedSegmentCacheConsumer ruleBasedSegmentCacheConsumer,
+                        FallbackTreatmentCalculator fallbackTreatmentCalculator,
+                        LargeSegmentConsumerStorage largeSegmentStorage) {
         _splitCacheConsumer = checkNotNull(splitCacheConsumer);
         _segmentCacheConsumer = checkNotNull(segmentCache);
-        _evaluationContext = new EvaluationContext(this, _segmentCacheConsumer, ruleBasedSegmentCacheConsumer);
+        _evaluationContext = new EvaluationContext(this, _segmentCacheConsumer, ruleBasedSegmentCacheConsumer,
+                largeSegmentStorage);
         _fallbackTreatmentCalculator = fallbackTreatmentCalculator;
     }
 
@@ -181,6 +190,8 @@ public class EvaluatorImp implements Evaluator {
                     parsedSplit.changeNumber(),
                     config,
                     parsedSplit.impressionsDisabled());
+        } catch (LargeSegmentNotReadyException e) {
+            throw e;
         } catch (Exception e) {
             throw new ChangeNumberExceptionWrapper(e, parsedSplit.changeNumber());
         }
@@ -218,11 +229,10 @@ public class EvaluatorImp implements Evaluator {
                         false);
             }
             return getTreatment(matchingKey, bucketingKey, parsedSplit, attributes);
+        } catch (LargeSegmentNotReadyException e) {
+            return new TreatmentLabelAndChangeNumber(Treatments.CONTROL, e.getLabel(), parsedSplit.changeNumber(), null,
+                    parsedSplit.impressionsDisabled());
         } catch (ChangeNumberExceptionWrapper e) {
-            if (e.wrappedException() instanceof LargeSegmentNotReadyException) {
-                // Expected state, already logged once per segment by the matcher: control, no stack trace.
-                return new TreatmentLabelAndChangeNumber(Treatments.CONTROL, Labels.LS_NOT_READY, e.changeNumber());
-            }
             _log.error(_evaluatorException, e.wrappedException());
             FallbackTreatment fallbackTreatment = _fallbackTreatmentCalculator.resolve(featureName, Labels.EXCEPTION);
             return new TreatmentLabelAndChangeNumber(fallbackTreatment.getTreatment(), fallbackTreatment.getLabel(), e.changeNumber());

@@ -2,7 +2,7 @@ package io.split.engine.matchers;
 
 import io.split.engine.evaluator.EvaluationContext;
 import io.split.engine.evaluator.Labels;
-
+import io.split.storages.LargeSegmentConsumerStorage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -13,11 +13,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 /**
- * Matcher for IN_LARGE_SEGMENT conditions.
- * <p>
- * Until the large segment storage and evaluator work lands, no membership data exists. The matcher never answers
- * false without data: it throws {@link LargeSegmentNotReadyException}, which the evaluator resolves to control with
- * the {@code ls_not_ready} label. One WARN per segment name is logged here (never per evaluation, never the key).
+ * Matcher for IN_LARGE_SEGMENT conditions. Unavailable storage and segment states that cannot be evaluated throw
+ * {@link LargeSegmentNotReadyException} instead of silently answering false.
  */
 public class LargeSegmentMatcher implements Matcher {
     private static final Logger _log = LoggerFactory.getLogger(LargeSegmentMatcher.class);
@@ -31,11 +28,34 @@ public class LargeSegmentMatcher implements Matcher {
 
     @Override
     public boolean match(Object matchValue, String bucketingKey, Map<String, Object> attributes, EvaluationContext evaluationContext) {
-        if (WARNED.add(_largeSegmentName)) {
-            _log.warn("Large segment '{}' is used by a feature flag but large segment evaluation is not available yet: "
-                    + "evaluations return control with label {}.", _largeSegmentName, Labels.LS_NOT_READY);
+        if (evaluationContext == null || evaluationContext.getLargeSegmentStorage() == null) {
+            warnOnce(Labels.LS_ENGINE_MISSING);
+            throw new LargeSegmentNotReadyException(_largeSegmentName, Labels.LS_ENGINE_MISSING);
         }
-        throw new LargeSegmentNotReadyException(_largeSegmentName);
+        String key = matchValue instanceof String ? (String) matchValue : null;
+        LargeSegmentConsumerStorage.LookupResult result = evaluationContext.getLargeSegmentStorage()
+                .contains(_largeSegmentName, key);
+        switch (result.state()) {
+            case CAPACITY_EXCEEDED:
+                throw new LargeSegmentNotReadyException(_largeSegmentName, Labels.LS_CAPACITY_EXCEEDED);
+            case NOT_READY:
+            case CORRUPT:
+                warnOnce(Labels.LS_NOT_READY);
+                throw new LargeSegmentNotReadyException(_largeSegmentName, Labels.LS_NOT_READY);
+            case EMPTY:
+                return false;
+            case VALID:
+                return result.isMember();
+            default:
+                warnOnce(Labels.LS_NOT_READY);
+                throw new LargeSegmentNotReadyException(_largeSegmentName, Labels.LS_NOT_READY);
+        }
+    }
+
+    private void warnOnce(String label) {
+        if (WARNED.add(_largeSegmentName + '\0' + label)) {
+            _log.warn("Large segment '{}' evaluation is unavailable with label {}.", _largeSegmentName, label);
+        }
     }
 
     public String getLargeSegmentName() {

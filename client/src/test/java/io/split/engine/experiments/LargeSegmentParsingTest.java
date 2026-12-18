@@ -226,7 +226,7 @@ public class LargeSegmentParsingTest {
     }
 
     @Test
-    public void matcherNeverAnswersFalseWithoutData() {
+    public void matcherNeverAnswersFalseWithoutStorage() {
         LargeSegmentMatcher matcher = new LargeSegmentMatcher("vip");
 
         for (int i = 0; i < 2; i++) {
@@ -235,6 +235,7 @@ public class LargeSegmentParsingTest {
                 Assert.fail("expected LargeSegmentNotReadyException");
             } catch (LargeSegmentNotReadyException expected) {
                 Assert.assertEquals("vip", expected.getLargeSegmentName());
+                Assert.assertEquals(io.split.engine.evaluator.Labels.LS_ENGINE_MISSING, expected.getLabel());
                 // expected and repeatable: it must not carry a stack trace
                 Assert.assertEquals(0, expected.getStackTrace().length);
             }
