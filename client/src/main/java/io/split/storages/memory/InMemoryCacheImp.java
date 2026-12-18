@@ -186,6 +186,12 @@ public class InMemoryCacheImp implements SplitCache {
                 .flatMap(parsedSplit -> parsedSplit.getSegmentsNames().stream()).collect(Collectors.toSet());
     }
 
+    @Override
+    public Set<String> getLargeSegments() {
+        return _concurrentMap.values().stream()
+                .flatMap(parsedSplit -> parsedSplit.getLargeSegmentsNames().stream()).collect(Collectors.toSet());
+    }
+
     private void addToFlagSets(ParsedSplit featureFlag) {
         HashSet<String> sets = featureFlag.flagSets();
         if(sets == null) {

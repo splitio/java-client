@@ -1,5 +1,6 @@
 package io.split.engine.evaluator;
 
+import io.split.engine.matchers.LargeSegmentNotReadyException;
 import io.split.client.dtos.ConditionType;
 import io.split.client.dtos.FallbackTreatment;
 import io.split.client.dtos.FallbackTreatmentCalculator;
@@ -7,6 +8,7 @@ import io.split.client.exceptions.ChangeNumberExceptionWrapper;
 import io.split.engine.experiments.ParsedCondition;
 import io.split.engine.experiments.ParsedSplit;
 import io.split.engine.splitter.Splitter;
+import io.split.grammar.Treatments;
 import io.split.storages.RuleBasedSegmentCacheConsumer;
 import io.split.storages.SegmentCacheConsumer;
 import io.split.storages.SplitCacheConsumer;
@@ -217,6 +219,10 @@ public class EvaluatorImp implements Evaluator {
             }
             return getTreatment(matchingKey, bucketingKey, parsedSplit, attributes);
         } catch (ChangeNumberExceptionWrapper e) {
+            if (e.wrappedException() instanceof LargeSegmentNotReadyException) {
+                // Expected state, already logged once per segment by the matcher: control, no stack trace.
+                return new TreatmentLabelAndChangeNumber(Treatments.CONTROL, Labels.LS_NOT_READY, e.changeNumber());
+            }
             _log.error(_evaluatorException, e.wrappedException());
             FallbackTreatment fallbackTreatment = _fallbackTreatmentCalculator.resolve(featureName, Labels.EXCEPTION);
             return new TreatmentLabelAndChangeNumber(fallbackTreatment.getTreatment(), fallbackTreatment.getLabel(), e.changeNumber());

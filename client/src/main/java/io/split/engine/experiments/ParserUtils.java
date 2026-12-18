@@ -11,6 +11,7 @@ import io.split.engine.matchers.CombiningMatcher;
 import io.split.engine.matchers.AllKeysMatcher;
 import io.split.engine.matchers.AttributeMatcher;
 import io.split.engine.matchers.UserDefinedSegmentMatcher;
+import io.split.engine.matchers.LargeSegmentMatcher;
 import io.split.engine.matchers.EqualToMatcher;
 import io.split.engine.matchers.GreaterThanOrEqualToMatcher;
 import io.split.engine.matchers.LessThanOrEqualToMatcher;
@@ -184,6 +185,10 @@ public final class ParserUtils {
                 checkNotNull(matcher.userDefinedSegmentMatcherData);
                 String ruleBasedSegmentName = matcher.userDefinedSegmentMatcherData.segmentName;
                 delegate = new RuleBasedSegmentMatcher(ruleBasedSegmentName);
+                break;
+            case IN_LARGE_SEGMENT:
+                checkNotNull(matcher.userDefinedLargeSegmentMatcherData);
+                delegate = new LargeSegmentMatcher(matcher.userDefinedLargeSegmentMatcherData.largeSegmentName);
                 break;
             default:
                 throw new IllegalArgumentException("Unknown matcher type: " + matcher.matcherType);

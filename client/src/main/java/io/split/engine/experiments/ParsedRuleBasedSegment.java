@@ -3,6 +3,7 @@ package io.split.engine.experiments;
 import com.google.common.collect.ImmutableList;
 import io.split.client.dtos.ExcludedSegments;
 import io.split.engine.matchers.AttributeMatcher;
+import io.split.engine.matchers.LargeSegmentMatcher;
 import io.split.engine.matchers.UserDefinedSegmentMatcher;
 
 import java.util.List;
@@ -121,6 +122,23 @@ public class ParsedRuleBasedSegment {
                 .collect(Collectors.toSet()));
 
         return  segmentNames;
+    }
+
+    public Set<String> getLargeSegmentsNames() {
+        return parsedConditions().stream()
+                .flatMap(parsedCondition -> parsedCondition.matcher().attributeMatchers().stream())
+                .filter(ParsedRuleBasedSegment::isLargeSegmentMatcher)
+                .map(ParsedRuleBasedSegment::asLargeSegmentMatcherForEach)
+                .map(LargeSegmentMatcher::getLargeSegmentName)
+                .collect(Collectors.toSet());
+    }
+
+    private static boolean isLargeSegmentMatcher(AttributeMatcher attributeMatcher) {
+        return ((AttributeMatcher.NegatableMatcher) attributeMatcher.matcher()).delegate() instanceof LargeSegmentMatcher;
+    }
+
+    private static LargeSegmentMatcher asLargeSegmentMatcherForEach(AttributeMatcher attributeMatcher) {
+        return (LargeSegmentMatcher) ((AttributeMatcher.NegatableMatcher) attributeMatcher.matcher()).delegate();
     }
 
     private static boolean isSegmentMatcher(AttributeMatcher attributeMatcher) {
