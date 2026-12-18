@@ -10,10 +10,14 @@ import io.split.grammar.Treatments;
 import io.split.storages.LargeSegmentConsumerStorage;
 import io.split.storages.RuleBasedSegmentCacheConsumer;
 import io.split.storages.SegmentCacheConsumer;
+import org.apache.log4j.Logger;
+import org.apache.log4j.SimpleLayout;
+import org.apache.log4j.WriterAppender;
 import org.junit.Assert;
 import org.junit.Test;
 import org.mockito.Mockito;
 
+import java.io.StringWriter;
 import java.util.Arrays;
 import java.util.Collections;
 
@@ -27,6 +31,35 @@ public class LargeSegmentMatcherTest {
 
         assertUnavailable(matcher, null, Labels.LS_ENGINE_MISSING);
         assertUnavailable(matcher, context(null), Labels.LS_ENGINE_MISSING);
+    }
+
+    @Test
+    public void unavailableWarningsAreDeduplicatedPerSegmentAndLabel() {
+        String segment = "warn-segment";
+        LargeSegmentMatcher matcher = new LargeSegmentMatcher(segment);
+        LargeSegmentConsumerStorage storage = Mockito.mock(LargeSegmentConsumerStorage.class);
+        Mockito.when(storage.contains(segment, KEY)).thenReturn(
+                new LargeSegmentConsumerStorage.LookupResult(LargeSegmentConsumerStorage.State.NOT_READY, 1, false));
+        Logger logger = Logger.getLogger(LargeSegmentMatcher.class);
+        StringWriter output = new StringWriter();
+        WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        logger.addAppender(appender);
+        try {
+            assertUnavailable(matcher, null, Labels.LS_ENGINE_MISSING, segment);
+            assertUnavailable(matcher, null, Labels.LS_ENGINE_MISSING, segment);
+            assertUnavailable(matcher, context(storage), Labels.LS_NOT_READY, segment);
+            assertUnavailable(matcher, context(storage), Labels.LS_NOT_READY, segment);
+        } finally {
+            logger.removeAppender(appender);
+            appender.close();
+        }
+
+        String log = output.toString();
+        Assert.assertEquals(1, count(log, Labels.LS_ENGINE_MISSING));
+        Assert.assertEquals(1, count(log, Labels.LS_NOT_READY));
+        Assert.assertEquals(2, count(log, segment));
+        Assert.assertFalse(log.contains(KEY));
+        Assert.assertFalse(log.contains("LargeSegmentNotReadyException"));
     }
 
     @Test
@@ -112,14 +145,28 @@ public class LargeSegmentMatcherTest {
     }
 
     private static void assertUnavailable(Matcher matcher, EvaluationContext evaluationContext, String label) {
+        assertUnavailable(matcher, evaluationContext, label, SEGMENT);
+    }
+
+    private static void assertUnavailable(Matcher matcher, EvaluationContext evaluationContext, String label, String segment) {
         try {
             matcher.match(KEY, null, null, evaluationContext);
             Assert.fail("expected LargeSegmentNotReadyException");
         } catch (LargeSegmentNotReadyException expected) {
-            Assert.assertEquals(SEGMENT, expected.getLargeSegmentName());
+            Assert.assertEquals(segment, expected.getLargeSegmentName());
             Assert.assertEquals(label, expected.getLabel());
             Assert.assertEquals(0, expected.getStackTrace().length);
         }
+    }
+
+    private static int count(String value, String token) {
+        int count = 0;
+        int offset = 0;
+        while ((offset = value.indexOf(token, offset)) >= 0) {
+            count++;
+            offset += token.length();
+        }
+        return count;
     }
 
     private static EvaluationContext context(LargeSegmentConsumerStorage storage) {
