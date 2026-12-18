@@ -29,6 +29,8 @@ public class FatJarShapeE2ETest {
                 jar.getName().startsWith("java-client-") && !jar.getName().contains("non-shaded"));
 
         boolean[] found = new boolean[RELOCATED.length];
+        boolean hasParsingCommons = false;
+        boolean hasTargetingEngine = false;
         List<String> leaked = new ArrayList<>();
         try (JarFile jarFile = new JarFile(jar)) {
             for (Enumeration<JarEntry> entries = jarFile.entries(); entries.hasMoreElements(); ) {
@@ -36,6 +38,9 @@ public class FatJarShapeE2ETest {
                 for (int i = 0; i < RELOCATED.length; i++) {
                     found[i] |= name.startsWith(RELOCATED[i]);
                 }
+                // jvm-commons modules, bundled unrelocated.
+                hasParsingCommons |= name.equals("io/split/client/dtos/LargeSegmentDefinitionV2.class");
+                hasTargetingEngine |= name.equals("io/split/rules/matchers/LargeSegmentMatcher.class");
                 for (String prefix : MUST_NOT_LEAK) {
                     if (name.startsWith(prefix)) {
                         leaked.add(name);
@@ -48,6 +53,8 @@ public class FatJarShapeE2ETest {
         for (int i = 0; i < RELOCATED.length; i++) {
             Assert.assertTrue(RELOCATED[i] + " is missing from " + jar, found[i]);
         }
+        Assert.assertTrue("jvm-commons parsing-commons classes are missing from " + jar, hasParsingCommons);
+        Assert.assertTrue("jvm-commons targeting-engine classes are missing from " + jar, hasTargetingEngine);
         Assert.assertTrue("unrelocated classes in " + jar + " (" + leaked.size() + " entries, e.g. "
                 + (leaked.isEmpty() ? "" : leaked.get(0)) + ")", leaked.isEmpty());
     }

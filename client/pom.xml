@@ -65,9 +65,10 @@
                 <version>3.2.4</version>
                 <executions>
                     <!--
-                        The `non-shaded` jar. It bundles (and relocates) only io.harness:events: the published pom is the
-                        dependency-reduced one below, which does not declare it, so consumers of this variant could not
-                        resolve it otherwise. This execution must stay first: it reads the plain module jar, which the
+                        The `non-shaded` jar. It bundles (and relocates) io.harness:events, and bundles (without relocating)
+                        the jvm-commons modules parsing-commons and targeting-engine: the published pom is the
+                        dependency-reduced one below, which declares none of them, so consumers of this variant could not
+                        resolve them otherwise. This execution must stay first: it reads the plain module jar, which the
                         next execution replaces. It must not write a reduced pom of its own.
                     -->
                     <execution>
@@ -84,6 +85,8 @@
                                 <includes>
                                     <include>io.split.client:java-client</include>
                                     <include>io.harness:events</include>
+                                    <include>io.split.client:parsing-commons</include>
+                                    <include>io.split.client:targeting-engine</include>
                                 </includes>
                             </artifactSet>
                             <relocations>
@@ -207,6 +210,11 @@
             <groupId>io.harness</groupId>
             <artifactId>events</artifactId>
             <version>1.0.0</version>
+        </dependency>
+        <dependency>
+            <groupId>io.split.client</groupId>
+            <artifactId>parsing-commons</artifactId>
+            <version>4.20.0</version>
         </dependency>
         <dependency>
             <groupId>io.split.client</groupId>
