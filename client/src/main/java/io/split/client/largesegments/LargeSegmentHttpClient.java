@@ -3,6 +3,8 @@ package io.split.client.largesegments;
 import io.split.auth.AuthError;
 import io.split.auth.Grant;
 import io.split.auth.TokenSource;
+import io.split.client.RequestDecorator;
+import io.split.client.dtos.RequestContext;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
@@ -12,15 +14,25 @@ import org.apache.hc.core5.http.HttpHeaders;
 import java.io.Closeable;
 import java.io.IOException;
 import java.net.URI;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 public final class LargeSegmentHttpClient implements Closeable {
     private final CloseableHttpClient _httpClient;
     private final TokenSource _tokenSource;
+    private final RequestDecorator _requestDecorator;
 
     public LargeSegmentHttpClient(CloseableHttpClient httpClient, TokenSource tokenSource) {
+        this(httpClient, tokenSource, new RequestDecorator(null));
+    }
+
+    public LargeSegmentHttpClient(CloseableHttpClient httpClient, TokenSource tokenSource,
+                                  RequestDecorator requestDecorator) {
         _httpClient = Objects.requireNonNull(httpClient, "httpClient");
         _tokenSource = Objects.requireNonNull(tokenSource, "tokenSource");
+        _requestDecorator = Objects.requireNonNull(requestDecorator, "requestDecorator");
     }
 
     /**
@@ -44,6 +56,12 @@ public final class LargeSegmentHttpClient implements Closeable {
 
     private LargeSegmentHttpResponse execute(URI uri, Grant grant) throws IOException {
         HttpGet request = new HttpGet(uri);
+        for (Map.Entry<String, List<String>> header : _requestDecorator
+                .decorateHeaders(new RequestContext(Collections.emptyMap())).headers().entrySet()) {
+            for (String value : header.getValue()) {
+                request.addHeader(header.getKey(), value);
+            }
+        }
         request.setHeader(HttpHeaders.AUTHORIZATION, "Bearer " + grant.jwt());
         CloseableHttpResponse response = _httpClient.execute(request);
         int status = response.getCode();

@@ -5,12 +5,14 @@ import io.split.client.RequestDecorator;
 import io.split.client.SplitClientConfig;
 import io.split.client.utils.SDKMetadata;
 import io.split.service.SplitHttpClientImpl;
+import io.split.telemetry.storage.TelemetryRuntimeProducer;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.junit.Assert;
 import org.junit.Test;
+import org.mockito.Mockito;
 
 import java.lang.reflect.Field;
 
@@ -61,7 +63,8 @@ public class V3AuthTokenFetcherTest {
             try (SplitHttpClientImpl httpClient = SplitHttpClientImpl.create(
                     HttpClients.custom().disableAutomaticRetries().build(),
                     new RequestDecorator(null), "sdk-key", new SDKMetadata("java-test", "ip", "machine"))) {
-                V3AuthTokenFetcher fetcher = new V3AuthTokenFetcher(httpClient, server.url("/auth").toString());
+                TelemetryRuntimeProducer telemetry = Mockito.mock(TelemetryRuntimeProducer.class);
+                V3AuthTokenFetcher fetcher = new V3AuthTokenFetcher(httpClient, server.url("/auth").toString(), telemetry);
                 server.enqueue(new MockResponse().setResponseCode(401));
                 assertAuthError(fetcher, "http_401", false);
                 server.enqueue(new MockResponse().setResponseCode(429));
@@ -70,6 +73,7 @@ public class V3AuthTokenFetcherTest {
                 assertAuthError(fetcher, "http_503", true);
                 server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
                 assertAuthError(fetcher, "invalid_response", false);
+                Mockito.verify(telemetry, Mockito.times(1)).recordAuthRejections();
             } finally {
                 server.shutdown();
             }

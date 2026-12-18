@@ -108,7 +108,7 @@ public final class LargeSegmentRfdClient {
             case HttpStatus.SC_SERVICE_UNAVAILABLE:
                 return retryableHttpError(error);
             case HttpStatus.SC_UNAUTHORIZED:
-                return retryableHttpError(error);
+                return new RfdResult.Failure("http_401", status, error);
             default:
                 if (status >= HttpStatus.SC_INTERNAL_SERVER_ERROR) {
                     return retryableHttpError(error);

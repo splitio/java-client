@@ -243,10 +243,10 @@ public class SplitFactoryImpl implements SplitFactory {
         if (largeSegmentsMemory) {
             largeSegmentStorage = new InMemoryLargeSegmentStorage(config.largeSegments().memoryMaxKeys());
             largeSegmentTokenSource = new DefaultTokenSource(
-                    new V3AuthTokenFetcher(_splitHttpClient, config.authServiceURL()));
+                    new V3AuthTokenFetcher(_splitHttpClient, config.authServiceURL(), _telemetryStorageProducer));
             largeSegmentTokenSource.onRefresh(_telemetryStorageProducer::recordTokenRefreshes);
             largeSegmentHttpClient = new LargeSegmentHttpClient(buildLargeSegmentsHttpClient(config, sslContext),
-                    largeSegmentTokenSource);
+                    largeSegmentTokenSource, _requestDecorator);
             largeSegmentRfdClient = new LargeSegmentRfdClient(_rootTarget, largeSegmentHttpClient);
         }
         _largeSegmentTokenSource = largeSegmentTokenSource;

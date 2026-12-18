@@ -3,6 +3,7 @@ package io.split.client.largesegments;
 import io.split.auth.AuthError;
 import io.split.auth.Grant;
 import io.split.auth.TokenSource;
+import io.split.client.RequestDecorator;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -21,6 +22,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.GZIPOutputStream;
 
@@ -49,6 +54,32 @@ public class LargeSegmentHttpClientTest {
             Assert.assertNull(request.getHeader("SplitSDKClientKey"));
             Assert.assertNull(request.getHeader("X-Custom-Decorator"));
             Assert.assertNull(request.getHeader(HttpHeaders.ACCEPT_ENCODING));
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void customHeadersAreAppliedWithoutOverridingBearer() throws Exception {
+        try (MockWebServer server = new MockWebServer();
+             CloseableHttpClient apache = rawApacheClient()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("ok"));
+            TokenSource tokens = Mockito.mock(TokenSource.class);
+            Mockito.when(tokens.current()).thenReturn(new Grant("jwt-one", 2000, null));
+            RequestDecorator decorator = new RequestDecorator(context -> {
+                Map<String, List<String>> headers = new HashMap<>();
+                headers.put("X-Custom-Decorator", Collections.singletonList("gateway"));
+                headers.put(HttpHeaders.AUTHORIZATION, Collections.singletonList("Bearer wrong"));
+                return headers;
+            });
+            LargeSegmentHttpClient client = new LargeSegmentHttpClient(apache, tokens, decorator);
+
+            try (LargeSegmentHttpResponse response = client.get(server.url("/content").uri())) {
+                Assert.assertEquals(200, response.statusCode());
+            }
+            RecordedRequest request = server.takeRequest();
+            Assert.assertEquals("gateway", request.getHeader("X-Custom-Decorator"));
+            Assert.assertEquals("Bearer jwt-one", request.getHeader(HttpHeaders.AUTHORIZATION));
             server.shutdown();
         }
     }

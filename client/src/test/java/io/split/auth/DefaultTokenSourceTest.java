@@ -1,8 +1,12 @@
 package io.split.auth;
 
+import org.apache.log4j.Logger;
+import org.apache.log4j.SimpleLayout;
+import org.apache.log4j.WriterAppender;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -113,7 +117,7 @@ public class DefaultTokenSourceTest {
             Assert.assertSame(cause, error.getCause());
         }
         Assert.assertEquals(1, calls.get());
-        Assert.assertEquals(1, callbacks.get());
+        Assert.assertEquals(0, callbacks.get());
     }
 
     @Test
@@ -127,8 +131,19 @@ public class DefaultTokenSourceTest {
             throw new IllegalStateException("callback failed");
         });
 
-        Assert.assertEquals(2000, source.current().expiresAt());
+        Logger logger = Logger.getLogger(DefaultTokenSource.class);
+        StringWriter output = new StringWriter();
+        WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        logger.addAppender(appender);
+        try {
+            Assert.assertEquals(2000, source.current().expiresAt());
+        } finally {
+            logger.removeAppender(appender);
+            appender.close();
+        }
         Assert.assertEquals(1, calls.get());
+        Assert.assertTrue(output.toString().contains("callback failed"));
+        Assert.assertTrue(output.toString().contains("IllegalStateException"));
     }
 
     @Test

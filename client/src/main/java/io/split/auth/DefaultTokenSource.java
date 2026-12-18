@@ -69,15 +69,15 @@ public final class DefaultTokenSource implements TokenSource {
     }
 
     private Grant fetchLocked() throws AuthError {
-        try {
-            _onRefresh.run();
-        } catch (RuntimeException e) {
-            _log.warn("Token refresh callback failed with {}", e.getClass().getName());
-        }
         TokenResponse response = _fetcher.fetch();
         Grant fetched = toGrant(response);
         if (_current == null || fetched.expiresAt() > _current.expiresAt()) {
             _current = fetched;
+        }
+        try {
+            _onRefresh.run();
+        } catch (RuntimeException e) {
+            _log.warn("Token refresh callback failed", e);
         }
         return _current;
     }

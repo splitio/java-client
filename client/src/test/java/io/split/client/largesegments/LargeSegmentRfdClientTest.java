@@ -41,6 +41,28 @@ public class LargeSegmentRfdClientTest {
     }
 
     @Test
+    public void secondUnauthorizedIsTerminalFailure() throws Exception {
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(401));
+            server.enqueue(new MockResponse().setResponseCode(401));
+            TokenSource tokens = Mockito.mock(TokenSource.class);
+            Grant stale = new Grant("stale", 1000, null);
+            Mockito.when(tokens.current()).thenReturn(stale);
+            Mockito.when(tokens.refresh(stale)).thenReturn(new Grant("new", 2000, null));
+            LargeSegmentRfdClient client = new LargeSegmentRfdClient(server.url("/").uri(),
+                    new LargeSegmentHttpClient(apache, tokens));
+
+            RfdResult.Failure result = (RfdResult.Failure) client.fetch("segment");
+            Assert.assertEquals(401, result.statusCode().intValue());
+            Assert.assertEquals("http_401", result.reason());
+            Assert.assertEquals(2, server.getRequestCount());
+            Mockito.verify(tokens, Mockito.times(1)).refresh(stale);
+            server.shutdown();
+        }
+    }
+
+    @Test
     public void statusesMapToTypedOutcomes() throws Exception {
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
             server.start();
