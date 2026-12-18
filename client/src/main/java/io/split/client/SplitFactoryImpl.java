@@ -67,6 +67,7 @@ import io.split.integrations.IntegrationsConfig;
 import io.split.service.SplitHttpClientImpl;
 import io.split.service.SplitHttpClient;
 
+import io.split.storages.LargeSegmentConsumerStorage;
 import io.split.storages.SegmentCache;
 import io.split.storages.SegmentCacheConsumer;
 import io.split.storages.SegmentCacheProducer;
@@ -78,6 +79,7 @@ import io.split.storages.RuleBasedSegmentCacheProducer;
 import io.split.storages.RuleBasedSegmentCacheConsumer;
 import io.split.storages.enums.OperationMode;
 import io.split.storages.memory.InMemoryCacheImp;
+import io.split.storages.memory.InMemoryLargeSegmentStorage;
 import io.split.storages.memory.SegmentCacheInMemoryImpl;
 import io.split.storages.memory.RuleBasedSegmentCacheInMemoryImp;
 import io.split.storages.pluggable.adapters.UserCustomEventAdapterProducer;
@@ -221,6 +223,10 @@ public class SplitFactoryImpl implements SplitFactory {
         RuleBasedSegmentCache ruleBasedSegmentCache = new RuleBasedSegmentCacheInMemoryImp();
         FlagSetsFilter flagSetsFilter = new FlagSetsFilterImpl(config.getSetsFilter());
         SplitCache splitCache = new InMemoryCacheImp(flagSetsFilter);
+        LargeSegmentConsumerStorage largeSegmentStorage = null;
+        if (config.largeSegments().enabled() && LargeSegmentsConfig.ENGINE_MEMORY.equals(config.largeSegments().engine())) {
+            largeSegmentStorage = new InMemoryLargeSegmentStorage(config.largeSegments().memoryMaxKeys());
+        }
         ImpressionsStorage impressionsStorage = new InMemoryImpressionsStorage(config.impressionsQueueSize());
         _splitCache = splitCache;
         _segmentCache = segmentCache;
@@ -268,7 +274,8 @@ public class SplitFactoryImpl implements SplitFactory {
 
         FallbackTreatmentCalculatorImp fallbackTreatmentCalculatorImp = new FallbackTreatmentCalculatorImp(config.fallbackTreatments());
         // Evaluator
-        _evaluator = new EvaluatorImp(splitCache, segmentCache, ruleBasedSegmentCache, fallbackTreatmentCalculatorImp);
+        _evaluator = new EvaluatorImp(splitCache, segmentCache, ruleBasedSegmentCache, fallbackTreatmentCalculatorImp,
+                largeSegmentStorage);
 
         // SplitClient
         _client = new SplitClientImpl(this,

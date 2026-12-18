@@ -310,18 +310,18 @@ public class EvaluatorTest {
     }
 
     @Test
-    public void evaluateLargeSegmentWithoutDataReturnsControlWithLsNotReadyLabel() {
+    public void evaluateLargeSegmentWithoutStorageReturnsControlWithLsEngineMissingLabel() {
         Mockito.when(_splitCacheConsumer.get(SPLIT_NAME)).thenReturn(largeSegmentSplit());
 
         EvaluatorImp.TreatmentLabelAndChangeNumber result = _evaluator.evaluateFeature(MATCHING_KEY, BUCKETING_KEY, SPLIT_NAME, null);
 
         assertEquals("control", result.treatment);
-        assertEquals("ls_not_ready", result.label);
+        assertEquals(Labels.LS_ENGINE_MISSING, result.label);
         assertEquals(CHANGE_NUMBER, result.changeNumber);
     }
 
     @Test
-    public void evaluateLargeSegmentWithoutDataIgnoresConfiguredFallbackTreatments() {
+    public void evaluateLargeSegmentWithoutStorageIgnoresConfiguredFallbackTreatments() {
         Evaluator withFallbacks = new EvaluatorImp(_splitCacheConsumer, _segmentCacheConsumer, _ruleBasedSegmentCacheConsumer,
                 new FallbackTreatmentCalculatorImp(new FallbackTreatmentsConfiguration("on")));
         Mockito.when(_splitCacheConsumer.get(SPLIT_NAME)).thenReturn(largeSegmentSplit());
@@ -329,6 +329,6 @@ public class EvaluatorTest {
         EvaluatorImp.TreatmentLabelAndChangeNumber result = withFallbacks.evaluateFeature(MATCHING_KEY, BUCKETING_KEY, SPLIT_NAME, null);
 
         assertEquals("control", result.treatment);
-        assertEquals("ls_not_ready", result.label);
+        assertEquals(Labels.LS_ENGINE_MISSING, result.label);
     }
 }

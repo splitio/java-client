@@ -713,7 +713,7 @@ public final class SplitClientImpl implements SplitClient {
             decoratedImpressions.add(
                     new DecoratedImpression(
                             new Impression(matchingKey, bucketingKey, flag, evaluatorResult.get(flag).treatment, System.currentTimeMillis(),
-                    label, evaluatorResult.get(flag).changeNumber, attributes, properties),
+                    _config.labelsEnabled() ? label : null, evaluatorResult.get(flag).changeNumber, attributes, properties),
                             evaluatorResult.get(flag).track));
         });
         _telemetryEvaluationProducer.recordLatency(methodEnum, System.currentTimeMillis() - initTime);
