@@ -15,6 +15,7 @@ import org.apache.hc.core5.net.URIBuilder;
 import java.net.URI;
 import java.util.Objects;
 
+/** Internal v3 auth fetcher. Not for public use or extension. */
 public final class V3AuthTokenFetcher implements TokenSource.Fetcher {
     public static final String DEFAULT_V3_AUTH_ENDPOINT = "https://auth.split.io/api/v3/auth";
 
@@ -29,9 +30,12 @@ public final class V3AuthTokenFetcher implements TokenSource.Fetcher {
     public V3AuthTokenFetcher(SplitHttpClient httpClient, String configuredAuthServiceUrl,
                               TelemetryRuntimeProducer telemetry) {
         _httpClient = Objects.requireNonNull(httpClient, "httpClient");
-        String endpoint = SplitClientConfig.AUTH_ENDPOINT.equals(configuredAuthServiceUrl)
-                ? DEFAULT_V3_AUTH_ENDPOINT
-                : Objects.requireNonNull(configuredAuthServiceUrl, "configuredAuthServiceUrl");
+        String endpoint = Objects.requireNonNull(configuredAuthServiceUrl, "configuredAuthServiceUrl");
+        if (SplitClientConfig.AUTH_ENDPOINT.equals(endpoint)) {
+            endpoint = DEFAULT_V3_AUTH_ENDPOINT;
+        } else if (endpoint.endsWith("/api/v2/auth")) {
+            endpoint = endpoint.substring(0, endpoint.length() - "/api/v2/auth".length()) + "/api/v3/auth";
+        }
         _endpoint = URI.create(endpoint);
         _telemetry = telemetry;
     }

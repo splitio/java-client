@@ -10,6 +10,7 @@ import java.time.Clock;
 import java.util.Base64;
 import java.util.Objects;
 
+/** Internal SDK token source. Not for public use or extension. */
 public final class DefaultTokenSource implements TokenSource {
     private static final Logger _log = LoggerFactory.getLogger(DefaultTokenSource.class);
     static final long DEFAULT_REFRESH_MARGIN_SECONDS = 60;
@@ -19,7 +20,7 @@ public final class DefaultTokenSource implements TokenSource {
     private final Clock _clock;
     private final long _refreshMarginSeconds;
     private Grant _current;
-    private Runnable _onRefresh = () -> { };
+    private volatile Runnable _onRefresh = () -> { };
 
     public DefaultTokenSource(Fetcher fetcher) {
         this(fetcher, Clock.systemUTC(), DEFAULT_REFRESH_MARGIN_SECONDS);
@@ -40,7 +41,7 @@ public final class DefaultTokenSource implements TokenSource {
             if (_current != null && !expiresWithinMargin(_current)) {
                 return _current;
             }
-            return fetchLocked();
+            return fetchLocked("expiry");
         }
     }
 
@@ -51,7 +52,7 @@ public final class DefaultTokenSource implements TokenSource {
             if (_current != null && _current != stale) {
                 return _current;
             }
-            Grant refreshed = fetchLocked();
+            Grant refreshed = fetchLocked("401");
             if (refreshed == stale) {
                 throw new AuthError("stale_token", true);
             }
@@ -68,12 +69,13 @@ public final class DefaultTokenSource implements TokenSource {
         return grant.expiresAt() - _clock.instant().getEpochSecond() < _refreshMarginSeconds;
     }
 
-    private Grant fetchLocked() throws AuthError {
+    private Grant fetchLocked(String trigger) throws AuthError {
         TokenResponse response = _fetcher.fetch();
         Grant fetched = toGrant(response);
         if (_current == null || fetched.expiresAt() > _current.expiresAt()) {
             _current = fetched;
         }
+        _log.info("Token grant fetched with expires_at={} after {}", fetched.expiresAt(), trigger);
         try {
             _onRefresh.run();
         } catch (RuntimeException e) {

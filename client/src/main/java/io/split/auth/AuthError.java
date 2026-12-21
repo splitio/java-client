@@ -2,6 +2,7 @@ package io.split.auth;
 
 import java.io.IOException;
 
+/** Internal auth failure. Not for public use or extension. */
 public final class AuthError extends IOException {
     private final String _reason;
     private final boolean _retryable;

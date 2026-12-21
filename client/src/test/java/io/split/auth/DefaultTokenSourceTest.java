@@ -49,6 +49,33 @@ public class DefaultTokenSourceTest {
     }
 
     @Test
+    public void successfulFetchesLogExpiryAndTriggerWithoutToken() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        DefaultTokenSource source = new DefaultTokenSource(() -> {
+            int call = calls.incrementAndGet();
+            return new TokenSource.TokenResponse(jwt(call == 1 ? 1000 : 2000), "response");
+        }, new MutableClock(0), 60);
+        Logger logger = Logger.getLogger(DefaultTokenSource.class);
+        StringWriter output = new StringWriter();
+        WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        logger.addAppender(appender);
+        try {
+            Grant initial = source.current();
+            source.refresh(initial);
+        } finally {
+            logger.removeAppender(appender);
+            appender.close();
+        }
+
+        String log = output.toString();
+        Assert.assertTrue(log.contains("expires_at=1000"));
+        Assert.assertTrue(log.contains("expires_at=2000"));
+        Assert.assertTrue(log.contains("after expiry"));
+        Assert.assertTrue(log.contains("after 401"));
+        Assert.assertFalse(log.contains(".signature"));
+    }
+
+    @Test
     public void refreshIsConditionalAndCallbackCountsActualCalls() throws Exception {
         MutableClock clock = new MutableClock(0);
         AtomicInteger calls = new AtomicInteger();

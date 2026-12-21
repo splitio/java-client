@@ -1,5 +1,6 @@
 package io.split.auth;
 
+/** Internal SDK token-source contract. Not for public use or implementation. */
 public interface TokenSource {
     interface Fetcher {
         TokenResponse fetch() throws AuthError;

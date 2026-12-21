@@ -51,13 +51,15 @@ public class V3AuthTokenFetcherTest {
     }
 
     @Test
-    public void onlyDefaultV2EndpointMapsToV3() throws Exception {
+    public void defaultAndCustomV2EndpointsMapToV3() throws Exception {
         try (SplitHttpClientImpl httpClient = SplitHttpClientImpl.create(
                 HttpClients.custom().disableAutomaticRetries().build(),
                 new RequestDecorator(null), "sdk-key", new SDKMetadata("java-test", "ip", "machine"))) {
             V3AuthTokenFetcher defaults = new V3AuthTokenFetcher(httpClient, SplitClientConfig.AUTH_ENDPOINT);
+            V3AuthTokenFetcher customV2 = new V3AuthTokenFetcher(httpClient, "https://auth.split-stage.io/api/v2/auth");
             V3AuthTokenFetcher custom = new V3AuthTokenFetcher(httpClient, "https://proxy.example/custom-auth");
             Assert.assertEquals(V3AuthTokenFetcher.DEFAULT_V3_AUTH_ENDPOINT, endpoint(defaults));
+            Assert.assertEquals("https://auth.split-stage.io/api/v3/auth", endpoint(customV2));
             Assert.assertEquals("https://proxy.example/custom-auth", endpoint(custom));
         }
     }

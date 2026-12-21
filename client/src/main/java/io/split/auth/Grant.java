@@ -1,5 +1,6 @@
 package io.split.auth;
 
+/** Internal immutable token grant. Not for public use or extension. */
 public final class Grant {
     private final String _jwt;
     private final long _expiresAt;
