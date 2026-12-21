@@ -41,7 +41,7 @@ public final class DefaultTokenSource implements TokenSource {
             if (_current != null && !expiresWithinMargin(_current)) {
                 return _current;
             }
-            return fetchLocked("expiry");
+            return fetchLocked(_current == null ? "initial" : "expiry");
         }
     }
 

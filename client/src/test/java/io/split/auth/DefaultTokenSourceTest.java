@@ -51,17 +51,20 @@ public class DefaultTokenSourceTest {
     @Test
     public void successfulFetchesLogExpiryAndTriggerWithoutToken() throws Exception {
         AtomicInteger calls = new AtomicInteger();
+        MutableClock clock = new MutableClock(0);
         DefaultTokenSource source = new DefaultTokenSource(() -> {
             int call = calls.incrementAndGet();
-            return new TokenSource.TokenResponse(jwt(call == 1 ? 1000 : 2000), "response");
-        }, new MutableClock(0), 60);
+            return new TokenSource.TokenResponse(jwt(1000 * call), "response");
+        }, clock, 60);
         Logger logger = Logger.getLogger(DefaultTokenSource.class);
         StringWriter output = new StringWriter();
         WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
         logger.addAppender(appender);
         try {
-            Grant initial = source.current();
-            source.refresh(initial);
+            source.current();
+            clock.setEpochSecond(941);
+            Grant refreshed = source.current();
+            source.refresh(refreshed);
         } finally {
             logger.removeAppender(appender);
             appender.close();
@@ -70,6 +73,8 @@ public class DefaultTokenSourceTest {
         String log = output.toString();
         Assert.assertTrue(log.contains("expires_at=1000"));
         Assert.assertTrue(log.contains("expires_at=2000"));
+        Assert.assertTrue(log.contains("expires_at=3000"));
+        Assert.assertTrue(log.contains("after initial"));
         Assert.assertTrue(log.contains("after expiry"));
         Assert.assertTrue(log.contains("after 401"));
         Assert.assertFalse(log.contains(".signature"));
