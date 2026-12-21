@@ -134,6 +134,58 @@ public class LargeSegmentContentClientTest {
     }
 
     @Test
+    public void invalidDeclaredSizesFailBeforeRequest() throws Exception {
+        byte[] content = bytes("content");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            LargeSegmentContentClient client = client(server, apache);
+            long[] sizes = {Integer.MAX_VALUE + 1L, -1};
+            for (long size : sizes) {
+                LargeSegmentDefinitionV2.File file = file(server.url("/content").uri(), content, 0, hash(content));
+                file.size = size;
+                LargeSegmentContentResult.Failure result =
+                        (LargeSegmentContentResult.Failure) client.download(file);
+                Assert.assertEquals(LargeSegmentContentClient.SIZE_MISMATCH, result.reason());
+            }
+            Assert.assertEquals(0, server.getRequestCount());
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void absentSizeDefaultsToZeroAndRejectsNonemptyPreRolloutBody() throws Exception {
+        byte[] content = bytes("pre-rollout");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(content)));
+            LargeSegmentDefinitionV2.File file = file(server.url("/content").uri(), content, 0, null);
+            file.size = 0;
+
+            LargeSegmentContentResult.Failure result =
+                    (LargeSegmentContentResult.Failure) client(server, apache).download(file);
+
+            Assert.assertEquals(LargeSegmentContentClient.SIZE_MISMATCH, result.reason());
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void compressedContentWithoutHashIsMalformedBeforeRequest() throws Exception {
+        byte[] content = gzip("content");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            LargeSegmentDefinitionV2.File file = file(server.url("/content").uri(), content, 1, null);
+
+            LargeSegmentContentResult.Failure result =
+                    (LargeSegmentContentResult.Failure) client(server, apache).download(file);
+
+            Assert.assertEquals(LargeSegmentDefinitionV2.DTO_MALFORMED, result.reason());
+            Assert.assertEquals(0, server.getRequestCount());
+            server.shutdown();
+        }
+    }
+
+    @Test
     public void hashMismatchDiscardsContent() throws Exception {
         byte[] content = bytes("content");
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
@@ -398,7 +450,7 @@ public class LargeSegmentContentClientTest {
             server.start();
             LargeSegmentContentClient client = client(server, apache);
             String[] urls = {"/relative", "ftp://example.test/content", "https:///missing-host", "not a uri",
-                    "https://example.test:65536/content"};
+                    "https://example.test:65536/content", "http://example.test/content"};
             for (String url : urls) {
                 LargeSegmentDefinitionV2.File invalid = file(URI.create("https://example.test/content"),
                         content, 0, hash(content));

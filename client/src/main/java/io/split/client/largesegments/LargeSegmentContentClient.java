@@ -5,7 +5,6 @@ import io.split.client.dtos.LargeSegmentDefinitionV2;
 import org.apache.hc.core5.http.HttpStatus;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -38,10 +37,12 @@ public final class LargeSegmentContentClient {
         _clock = Objects.requireNonNull(clock, "clock");
     }
 
+    /** Phase 1 requires the declared size and enforces it for ordinary and pre-rollout objects. */
     public LargeSegmentContentResult download(LargeSegmentDefinitionV2.File file) {
         return download(file, () -> false);
     }
 
+    /** Phase 1 requires the declared size and enforces it for ordinary and pre-rollout objects. */
     public LargeSegmentContentResult download(LargeSegmentDefinitionV2.File file, BooleanSupplier cancelled) {
         Objects.requireNonNull(file, "file");
         Objects.requireNonNull(cancelled, "cancelled");
@@ -50,8 +51,10 @@ public final class LargeSegmentContentClient {
             target = URI.create(file.url);
             String scheme = target.getScheme();
             int port = target.getPort();
+            boolean secureOrLoopback = "https".equalsIgnoreCase(scheme)
+                    || ("http".equalsIgnoreCase(scheme) && isLoopback(target.getHost()));
             if (!target.isAbsolute() || target.getHost() == null || port < -1 || port > 65535
-                    || !("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
+                    || !secureOrLoopback) {
                 return new LargeSegmentContentResult.Failure("invalid_url", null, null);
             }
         } catch (RuntimeException e) {
@@ -60,6 +63,13 @@ public final class LargeSegmentContentClient {
         if (file.compression != COMPRESSION_NONE && file.compression != COMPRESSION_GZIP) {
             return new LargeSegmentContentResult.Failure(FORMAT_MISMATCH, null, null);
         }
+        if (file.compression != COMPRESSION_NONE && (file.hash == null || file.hash.isEmpty())) {
+            return new LargeSegmentContentResult.Failure(LargeSegmentDefinitionV2.DTO_MALFORMED, null, null);
+        }
+        if (file.size < 0 || file.size > Integer.MAX_VALUE) {
+            return new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null);
+        }
+        byte[] verifiedBytes = new byte[(int) file.size];
 
         try (LargeSegmentHttpResponse response = _httpClient.get(target)) {
             if (response.statusCode() != HttpStatus.SC_OK) {
@@ -68,8 +78,6 @@ public final class LargeSegmentContentClient {
             }
 
             MessageDigest digest = newSha256();
-            ByteArrayOutputStream downloaded = new ByteArrayOutputStream(
-                    (int) Math.min(Math.max(file.size, 0), BUFFER_SIZE));
             InputStream body = response.body();
             byte[] buffer = new byte[BUFFER_SIZE];
             long actualSize = 0;
@@ -81,18 +89,18 @@ public final class LargeSegmentContentClient {
                 if (read < 0) {
                     break;
                 }
+                int offset = (int) actualSize;
                 actualSize += read;
                 if (actualSize > file.size) {
                     return new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null);
                 }
-                downloaded.write(buffer, 0, read);
+                System.arraycopy(buffer, 0, verifiedBytes, offset, read);
                 digest.update(buffer, 0, read);
             }
 
             if (actualSize != file.size) {
                 return new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null);
             }
-            byte[] verifiedBytes = downloaded.toByteArray();
             boolean preRollout = file.compression == COMPRESSION_NONE && file.hash == null;
             if (!preRollout) {
                 String actualHash = Base64.getEncoder().encodeToString(digest.digest());
@@ -148,6 +156,11 @@ public final class LargeSegmentContentClient {
                 LargeSegmentRetry.parseRetryAfter(error.retryAfter(), _clock), error);
     }
 
+
+    private static boolean isLoopback(String host) {
+        return "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)
+                || "::1".equals(host) || "[::1]".equals(host);
+    }
 
     private static MessageDigest newSha256() {
         try {
