@@ -92,22 +92,21 @@ public final class LargeSegmentContentClient {
             if (actualSize != file.size) {
                 return new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null);
             }
+            byte[] verifiedBytes = downloaded.toByteArray();
             boolean preRollout = file.compression == COMPRESSION_NONE && file.hash == null;
             if (!preRollout) {
                 String actualHash = Base64.getEncoder().encodeToString(digest.digest());
                 if (!actualHash.equals(file.hash)) {
                     return new LargeSegmentContentResult.Failure(HASH_MISMATCH, null, null);
                 }
-                byte[] bytes = downloaded.toByteArray();
-                boolean gzipMagic = bytes.length >= 2
-                        && bytes[0] == (byte) 0x1f
-                        && bytes[1] == (byte) 0x8b;
+                boolean gzipMagic = verifiedBytes.length >= 2
+                        && verifiedBytes[0] == (byte) 0x1f
+                        && verifiedBytes[1] == (byte) 0x8b;
                 if ((file.compression == COMPRESSION_GZIP) != gzipMagic) {
                     return new LargeSegmentContentResult.Failure(FORMAT_MISMATCH, null, null);
                 }
             }
 
-            byte[] verifiedBytes = downloaded.toByteArray();
             try {
                 InputStream stream = new ByteArrayInputStream(verifiedBytes);
                 return new LargeSegmentContentResult.Success(file.compression == COMPRESSION_GZIP
