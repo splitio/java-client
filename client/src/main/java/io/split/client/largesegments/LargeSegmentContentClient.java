@@ -2,7 +2,6 @@ package io.split.client.largesegments;
 
 import io.split.auth.AuthError;
 import io.split.client.dtos.LargeSegmentDefinitionV2;
-import org.apache.hc.client5.http.utils.DateUtils;
 import org.apache.hc.core5.http.HttpStatus;
 
 import java.io.ByteArrayInputStream;
@@ -13,9 +12,6 @@ import java.net.URI;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
-import java.time.DateTimeException;
-import java.time.Duration;
-import java.time.Instant;
 import java.util.Base64;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
@@ -137,13 +133,10 @@ public final class LargeSegmentContentClient {
                 return new LargeSegmentContentResult.Forbidden();
             case HttpStatus.SC_NOT_FOUND:
                 return new LargeSegmentContentResult.NotFound();
-            case HttpStatus.SC_TOO_MANY_REQUESTS:
-            case HttpStatus.SC_SERVICE_UNAVAILABLE:
-                return retryableHttpError(error);
             case HttpStatus.SC_UNAUTHORIZED:
                 return new LargeSegmentContentResult.Failure("http_401", status, error);
             default:
-                if (status >= HttpStatus.SC_INTERNAL_SERVER_ERROR) {
+                if (LargeSegmentRetry.isRetryableStatus(status)) {
                     return retryableHttpError(error);
                 }
                 return new LargeSegmentContentResult.Failure("http_" + status, status, error);
@@ -152,30 +145,9 @@ public final class LargeSegmentContentClient {
 
     private LargeSegmentContentResult.RetryableError retryableHttpError(LargeSegmentHttpException error) {
         return new LargeSegmentContentResult.RetryableError("http_" + error.statusCode(), error.statusCode(),
-                parseRetryAfter(error.retryAfter()), error);
+                LargeSegmentRetry.parseRetryAfter(error.retryAfter(), _clock), error);
     }
 
-    private RfdResult.RetryAfter parseRetryAfter(String value) {
-        if (value == null) {
-            return null;
-        }
-        String trimmed = value.trim();
-        Long delay = null;
-        try {
-            if (trimmed.matches("[0-9]+")) {
-                delay = Long.parseLong(trimmed);
-            } else {
-                Instant retryAt = DateUtils.parseStandardDate(trimmed);
-                if (retryAt != null) {
-                    long differenceMillis = Duration.between(Instant.ofEpochMilli(_clock.millis()), retryAt).toMillis();
-                    delay = differenceMillis <= 0 ? 0 : 1 + (differenceMillis - 1) / 1000;
-                }
-            }
-        } catch (DateTimeException | ArithmeticException | NumberFormatException ignored) {
-            // An invalid Retry-After leaves delaySeconds null; the syncer will use its normal backoff.
-        }
-        return new RfdResult.RetryAfter(value, delay);
-    }
 
     private static MessageDigest newSha256() {
         try {

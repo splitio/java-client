@@ -25,10 +25,10 @@ public interface LargeSegmentContentResult {
     final class RetryableError implements LargeSegmentContentResult {
         private final String _reason;
         private final Integer _statusCode;
-        private final RfdResult.RetryAfter _retryAfter;
+        private final RetryAfter _retryAfter;
         private final Throwable _cause;
 
-        RetryableError(String reason, Integer statusCode, RfdResult.RetryAfter retryAfter, Throwable cause) {
+        RetryableError(String reason, Integer statusCode, RetryAfter retryAfter, Throwable cause) {
             _reason = reason;
             _statusCode = statusCode;
             _retryAfter = retryAfter;
@@ -43,7 +43,7 @@ public interface LargeSegmentContentResult {
             return _statusCode;
         }
 
-        public RfdResult.RetryAfter retryAfter() {
+        public RetryAfter retryAfter() {
             return _retryAfter;
         }
 

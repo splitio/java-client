@@ -21,25 +21,6 @@ public interface RfdResult {
 
     final class NotFound implements RfdResult { }
 
-    final class RetryAfter {
-        private final String _value;
-        private final Long _delaySeconds;
-
-        RetryAfter(String value, Long delaySeconds) {
-            _value = value;
-            _delaySeconds = delaySeconds;
-        }
-
-        public String value() {
-            return _value;
-        }
-
-        /** Delay represented by the header, or null when the header is absent or invalid. No sleeping is performed. */
-        public Long delaySeconds() {
-            return _delaySeconds;
-        }
-    }
-
     final class RetryableError implements RfdResult {
         private final String _reason;
         private final Integer _statusCode;

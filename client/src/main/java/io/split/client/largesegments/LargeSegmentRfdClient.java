@@ -7,7 +7,6 @@ import com.google.gson.stream.MalformedJsonException;
 import io.split.auth.AuthError;
 import io.split.client.dtos.LargeSegmentDefinitionV2;
 import io.split.client.utils.Json;
-import org.apache.hc.client5.http.utils.DateUtils;
 import org.apache.hc.core5.http.HttpStatus;
 import org.apache.hc.core5.net.URIBuilder;
 
@@ -16,9 +15,6 @@ import java.io.InputStreamReader;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
-import java.time.DateTimeException;
-import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -104,13 +100,10 @@ public final class LargeSegmentRfdClient {
                 return new RfdResult.Forbidden();
             case HttpStatus.SC_NOT_FOUND:
                 return new RfdResult.NotFound();
-            case HttpStatus.SC_TOO_MANY_REQUESTS:
-            case HttpStatus.SC_SERVICE_UNAVAILABLE:
-                return retryableHttpError(error);
             case HttpStatus.SC_UNAUTHORIZED:
                 return new RfdResult.Failure("http_401", status, error);
             default:
-                if (status >= HttpStatus.SC_INTERNAL_SERVER_ERROR) {
+                if (LargeSegmentRetry.isRetryableStatus(status)) {
                     return retryableHttpError(error);
                 }
                 return new RfdResult.Failure("http_" + status, status, error);
@@ -130,28 +123,7 @@ public final class LargeSegmentRfdClient {
 
     private RfdResult.RetryableError retryableHttpError(LargeSegmentHttpException error) {
         return new RfdResult.RetryableError("http_" + error.statusCode(), error.statusCode(),
-                parseRetryAfter(error.retryAfter()), error);
+                LargeSegmentRetry.parseRetryAfter(error.retryAfter(), _clock), error);
     }
 
-    private RfdResult.RetryAfter parseRetryAfter(String value) {
-        if (value == null) {
-            return null;
-        }
-        String trimmed = value.trim();
-        Long delay = null;
-        try {
-            if (trimmed.matches("[0-9]+")) {
-                delay = Long.parseLong(trimmed);
-            } else {
-                Instant retryAt = DateUtils.parseStandardDate(trimmed);
-                if (retryAt != null) {
-                    long differenceMillis = Duration.between(Instant.ofEpochMilli(_clock.millis()), retryAt).toMillis();
-                    delay = differenceMillis <= 0 ? 0 : 1 + (differenceMillis - 1) / 1000;
-                }
-            }
-        } catch (DateTimeException | ArithmeticException | NumberFormatException ignored) {
-            // An invalid Retry-After leaves delaySeconds null; the syncer will use its normal backoff.
-        }
-        return new RfdResult.RetryAfter(value, delay);
-    }
 }
