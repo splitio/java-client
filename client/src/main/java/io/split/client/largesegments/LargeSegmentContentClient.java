@@ -30,35 +30,35 @@ public final class LargeSegmentContentClient {
     private static final int BUFFER_SIZE = 8192;
     private static final int COMPRESSION_NONE = 0;
     private static final int COMPRESSION_GZIP = 1;
-    private static final long DEFAULT_MAX_UNDECLARED_CONTENT_BYTES = 256L * 1024 * 1024;
+    private static final long DEFAULT_MAX_CONTENT_BYTES = 128L * 1024 * 1024;
 
     private final LargeSegmentHttpClient _httpClient;
     private final Clock _clock;
-    private final long _maxUndeclaredContentBytes;
+    private final long _maxContentBytes;
 
     public LargeSegmentContentClient(LargeSegmentHttpClient httpClient) {
-        this(httpClient, Clock.systemUTC(), DEFAULT_MAX_UNDECLARED_CONTENT_BYTES);
+        this(httpClient, Clock.systemUTC(), DEFAULT_MAX_CONTENT_BYTES);
     }
 
     LargeSegmentContentClient(LargeSegmentHttpClient httpClient, Clock clock) {
-        this(httpClient, clock, DEFAULT_MAX_UNDECLARED_CONTENT_BYTES);
+        this(httpClient, clock, DEFAULT_MAX_CONTENT_BYTES);
     }
 
-    LargeSegmentContentClient(LargeSegmentHttpClient httpClient, Clock clock, long maxUndeclaredContentBytes) {
+    LargeSegmentContentClient(LargeSegmentHttpClient httpClient, Clock clock, long maxContentBytes) {
         _httpClient = Objects.requireNonNull(httpClient, "httpClient");
         _clock = Objects.requireNonNull(clock, "clock");
-        if (maxUndeclaredContentBytes <= 0) {
-            throw new IllegalArgumentException("maxUndeclaredContentBytes must be positive");
+        if (maxContentBytes <= 0) {
+            throw new IllegalArgumentException("maxContentBytes must be positive");
         }
-        _maxUndeclaredContentBytes = maxUndeclaredContentBytes;
+        _maxContentBytes = maxContentBytes;
     }
 
-    /** Enforces declared sizes and applies a bounded download limit when the optional size is absent. */
+    /** Enforces declared sizes and applies the Phase 1 in-memory limit to every download. */
     public LargeSegmentContentResult download(LargeSegmentDefinitionV2.File file) {
         return download(file, () -> false);
     }
 
-    /** Enforces declared sizes and applies a bounded download limit when the optional size is absent. */
+    /** Enforces declared sizes and applies the Phase 1 in-memory limit to every download. */
     public LargeSegmentContentResult download(LargeSegmentDefinitionV2.File file, BooleanSupplier cancelled) {
         Objects.requireNonNull(file, "file");
         Objects.requireNonNull(cancelled, "cancelled");
@@ -86,7 +86,10 @@ public final class LargeSegmentContentClient {
         if (sizePresent && (file.size < 0 || file.size > Integer.MAX_VALUE)) {
             return new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null);
         }
-        long sizeLimit = sizePresent ? file.size : _maxUndeclaredContentBytes;
+        if (sizePresent && file.size > _maxContentBytes) {
+            return new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null);
+        }
+        long sizeLimit = sizePresent ? file.size : _maxContentBytes;
         try (LargeSegmentHttpResponse response = _httpClient.get(target)) {
             if (response.statusCode() != HttpStatus.SC_OK) {
                 return new LargeSegmentContentResult.Failure(
@@ -100,13 +103,12 @@ public final class LargeSegmentContentClient {
             int gzipPrefixSize = 0;
             byte[] currentChunk = new byte[BUFFER_SIZE];
             int currentChunkSize = 0;
-            byte[] buffer = new byte[BUFFER_SIZE];
             long actualSize = 0;
             while (true) {
                 if (cancelled.getAsBoolean()) {
                     return new LargeSegmentContentResult.Cancelled();
                 }
-                int read = body.read(buffer);
+                int read = body.read(currentChunk, currentChunkSize, BUFFER_SIZE - currentChunkSize);
                 if (read < 0) {
                     break;
                 }
@@ -119,21 +121,15 @@ public final class LargeSegmentContentClient {
                 }
                 if (gzipPrefixSize < gzipPrefix.length) {
                     int prefixBytes = Math.min(gzipPrefix.length - gzipPrefixSize, read);
-                    System.arraycopy(buffer, 0, gzipPrefix, gzipPrefixSize, prefixBytes);
+                    System.arraycopy(currentChunk, currentChunkSize, gzipPrefix, gzipPrefixSize, prefixBytes);
                     gzipPrefixSize += prefixBytes;
                 }
-                digest.update(buffer, 0, read);
-                int readOffset = 0;
-                while (readOffset < read) {
-                    int copied = Math.min(BUFFER_SIZE - currentChunkSize, read - readOffset);
-                    System.arraycopy(buffer, readOffset, currentChunk, currentChunkSize, copied);
-                    currentChunkSize += copied;
-                    readOffset += copied;
-                    if (currentChunkSize == BUFFER_SIZE) {
-                        contentChunks.add(new ByteArrayInputStream(currentChunk));
-                        currentChunk = new byte[BUFFER_SIZE];
-                        currentChunkSize = 0;
-                    }
+                digest.update(currentChunk, currentChunkSize, read);
+                currentChunkSize += read;
+                if (currentChunkSize == BUFFER_SIZE) {
+                    contentChunks.add(new ByteArrayInputStream(currentChunk));
+                    currentChunk = new byte[BUFFER_SIZE];
+                    currentChunkSize = 0;
                 }
             }
             if (currentChunkSize > 0) {

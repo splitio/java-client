@@ -117,7 +117,7 @@ public class LargeSegmentContentClientTest {
             server.start();
             server.enqueue(new MockResponse().setResponseCode(404));
             LargeSegmentDefinitionV2.File file = file(server.url("/missing").uri(), content, 0, hash(content));
-            file.size = Integer.MAX_VALUE;
+            file.size = 64L * 1024 * 1024;
 
             LargeSegmentContentResult result = client(server, apache).download(file);
 
@@ -257,6 +257,24 @@ public class LargeSegmentContentClientTest {
                     (LargeSegmentContentResult.Failure) client.download(file);
 
             Assert.assertEquals(LargeSegmentContentClient.SIZE_MISMATCH, result.reason());
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void declaredSizeAboveMemoryCapFailsBeforeRequest() throws Exception {
+        byte[] content = bytes("abc");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            LargeSegmentContentClient client = new LargeSegmentContentClient(
+                    new LargeSegmentHttpClient(apache, tokens()), Clock.systemUTC(), 2);
+            LargeSegmentDefinitionV2.File file = file(server.url("/content").uri(), content, 0, hash(content));
+
+            LargeSegmentContentResult.Failure result =
+                    (LargeSegmentContentResult.Failure) client.download(file);
+
+            Assert.assertEquals(LargeSegmentContentClient.SIZE_MISMATCH, result.reason());
+            Assert.assertEquals(0, server.getRequestCount());
             server.shutdown();
         }
     }
