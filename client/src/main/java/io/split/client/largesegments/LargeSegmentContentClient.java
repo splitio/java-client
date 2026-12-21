@@ -7,11 +7,16 @@ import org.apache.hc.core5.http.HttpStatus;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.SequenceInputStream;
 import java.net.URI;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
 import java.util.zip.GZIPInputStream;
@@ -69,8 +74,6 @@ public final class LargeSegmentContentClient {
         if (file.size < 0 || file.size > Integer.MAX_VALUE) {
             return new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null);
         }
-        byte[] verifiedBytes = new byte[(int) file.size];
-
         try (LargeSegmentHttpResponse response = _httpClient.get(target)) {
             if (response.statusCode() != HttpStatus.SC_OK) {
                 return new LargeSegmentContentResult.Failure(
@@ -79,6 +82,9 @@ public final class LargeSegmentContentClient {
 
             MessageDigest digest = newSha256();
             InputStream body = response.body();
+            List<InputStream> contentChunks = new ArrayList<>();
+            byte[] gzipPrefix = new byte[2];
+            int gzipPrefixSize = 0;
             byte[] buffer = new byte[BUFFER_SIZE];
             long actualSize = 0;
             while (true) {
@@ -89,12 +95,19 @@ public final class LargeSegmentContentClient {
                 if (read < 0) {
                     break;
                 }
-                int offset = (int) actualSize;
                 actualSize += read;
                 if (actualSize > file.size) {
                     return new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null);
                 }
-                System.arraycopy(buffer, 0, verifiedBytes, offset, read);
+                if (read == 0) {
+                    continue;
+                }
+                contentChunks.add(new ByteArrayInputStream(Arrays.copyOf(buffer, read)));
+                if (gzipPrefixSize < gzipPrefix.length) {
+                    int prefixBytes = Math.min(gzipPrefix.length - gzipPrefixSize, read);
+                    System.arraycopy(buffer, 0, gzipPrefix, gzipPrefixSize, prefixBytes);
+                    gzipPrefixSize += prefixBytes;
+                }
                 digest.update(buffer, 0, read);
             }
 
@@ -107,16 +120,16 @@ public final class LargeSegmentContentClient {
                 if (!actualHash.equals(file.hash)) {
                     return new LargeSegmentContentResult.Failure(HASH_MISMATCH, null, null);
                 }
-                boolean gzipMagic = verifiedBytes.length >= 2
-                        && verifiedBytes[0] == (byte) 0x1f
-                        && verifiedBytes[1] == (byte) 0x8b;
+                boolean gzipMagic = gzipPrefixSize == gzipPrefix.length
+                        && gzipPrefix[0] == (byte) 0x1f
+                        && gzipPrefix[1] == (byte) 0x8b;
                 if ((file.compression == COMPRESSION_GZIP) != gzipMagic) {
                     return new LargeSegmentContentResult.Failure(FORMAT_MISMATCH, null, null);
                 }
             }
 
             try {
-                InputStream stream = new ByteArrayInputStream(verifiedBytes);
+                InputStream stream = new SequenceInputStream(Collections.enumeration(contentChunks));
                 return new LargeSegmentContentResult.Success(file.compression == COMPRESSION_GZIP
                         ? new GZIPInputStream(stream)
                         : stream);

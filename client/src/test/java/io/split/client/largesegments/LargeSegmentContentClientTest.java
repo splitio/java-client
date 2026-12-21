@@ -73,6 +73,40 @@ public class LargeSegmentContentClientTest {
     }
 
     @Test
+    public void oneByteChunksPreserveGzipDetectionAndContent() throws Exception {
+        byte[] gzip = gzip("chunked-content");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200)
+                    .setBody(new Buffer().write(gzip))
+                    .throttleBody(1, 1, TimeUnit.MILLISECONDS));
+            LargeSegmentContentResult.Success result = (LargeSegmentContentResult.Success) client(server, apache)
+                    .download(file(server.url("/content").uri(), gzip, 1, hash(gzip)));
+
+            try (InputStream stream = result.decompressingStream()) {
+                Assert.assertEquals("chunked-content", new String(bytes(stream), StandardCharsets.UTF_8));
+            }
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void largeDeclaredSizeOnHttpFailureDoesNotAllocateContent() throws Exception {
+        byte[] content = bytes("ignored");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(404));
+            LargeSegmentDefinitionV2.File file = file(server.url("/missing").uri(), content, 0, hash(content));
+            file.size = Integer.MAX_VALUE;
+
+            LargeSegmentContentResult result = client(server, apache).download(file);
+
+            Assert.assertTrue(result instanceof LargeSegmentContentResult.NotFound);
+            server.shutdown();
+        }
+    }
+
+    @Test
     public void uncompressedContentReturnsVerifiedBytes() throws Exception {
         byte[] content = "a\nb\n".getBytes(StandardCharsets.UTF_8);
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
