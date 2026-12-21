@@ -28,6 +28,24 @@ public interface LargeSegmentContentResult {
 
     final class Cancelled implements LargeSegmentContentResult { }
 
+    final class CapacityExceeded implements LargeSegmentContentResult {
+        private final long _size;
+        private final long _limit;
+
+        CapacityExceeded(long size, long limit) {
+            _size = size;
+            _limit = limit;
+        }
+
+        public long size() {
+            return _size;
+        }
+
+        public long limit() {
+            return _limit;
+        }
+    }
+
     final class RetryableError implements LargeSegmentContentResult {
         private final String _reason;
         private final Integer _statusCode;

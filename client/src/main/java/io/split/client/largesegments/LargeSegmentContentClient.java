@@ -87,7 +87,7 @@ public final class LargeSegmentContentClient {
             return new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null);
         }
         if (sizePresent && file.size > _maxContentBytes) {
-            return new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null);
+            return new LargeSegmentContentResult.CapacityExceeded(file.size, _maxContentBytes);
         }
         long sizeLimit = sizePresent ? file.size : _maxContentBytes;
         try (LargeSegmentHttpResponse response = _httpClient.get(target)) {
@@ -114,7 +114,9 @@ public final class LargeSegmentContentClient {
                 }
                 actualSize += read;
                 if (actualSize > sizeLimit) {
-                    return new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null);
+                    return sizePresent
+                            ? new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null)
+                            : new LargeSegmentContentResult.CapacityExceeded(actualSize, _maxContentBytes);
                 }
                 if (read == 0) {
                     continue;

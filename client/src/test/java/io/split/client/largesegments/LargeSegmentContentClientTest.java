@@ -253,10 +253,11 @@ public class LargeSegmentContentClientTest {
             LargeSegmentDefinitionV2.File file = new LargeSegmentContentFile(
                     file(server.url("/content").uri(), content, 0, null), false);
 
-            LargeSegmentContentResult.Failure result =
-                    (LargeSegmentContentResult.Failure) client.download(file);
+            LargeSegmentContentResult.CapacityExceeded result =
+                    (LargeSegmentContentResult.CapacityExceeded) client.download(file);
 
-            Assert.assertEquals(LargeSegmentContentClient.SIZE_MISMATCH, result.reason());
+            Assert.assertEquals(3, result.size());
+            Assert.assertEquals(2, result.limit());
             server.shutdown();
         }
     }
@@ -270,10 +271,11 @@ public class LargeSegmentContentClientTest {
                     new LargeSegmentHttpClient(apache, tokens()), Clock.systemUTC(), 2);
             LargeSegmentDefinitionV2.File file = file(server.url("/content").uri(), content, 0, hash(content));
 
-            LargeSegmentContentResult.Failure result =
-                    (LargeSegmentContentResult.Failure) client.download(file);
+            LargeSegmentContentResult.CapacityExceeded result =
+                    (LargeSegmentContentResult.CapacityExceeded) client.download(file);
 
-            Assert.assertEquals(LargeSegmentContentClient.SIZE_MISMATCH, result.reason());
+            Assert.assertEquals(3, result.size());
+            Assert.assertEquals(2, result.limit());
             Assert.assertEquals(0, server.getRequestCount());
             server.shutdown();
         }
