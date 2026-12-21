@@ -1,5 +1,6 @@
 package io.split.client.largesegments;
 
+import io.split.auth.AuthError;
 import io.split.auth.Grant;
 import io.split.auth.TokenSource;
 import io.split.client.dtos.LargeSegmentDefinitionV2;
@@ -32,6 +33,7 @@ import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.concurrent.TimeUnit;
@@ -169,6 +171,37 @@ public class LargeSegmentContentClientTest {
     }
 
     @Test
+    public void unsupportedCompressionIsRejectedWithoutRequest() throws Exception {
+        byte[] content = bytes("content");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            LargeSegmentDefinitionV2.File file = file(server.url("/content").uri(), content, 2, hash(content));
+
+            LargeSegmentContentResult.Failure result =
+                    (LargeSegmentContentResult.Failure) client(server, apache).download(file);
+
+            Assert.assertEquals(LargeSegmentContentClient.FORMAT_MISMATCH, result.reason());
+            Assert.assertEquals(0, server.getRequestCount());
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void malformedGzipHeaderIsFormatMismatch() throws Exception {
+        byte[] malformed = {0x1f, (byte) 0x8b, 0};
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(malformed)));
+            LargeSegmentContentResult.Failure result = (LargeSegmentContentResult.Failure) client(server, apache)
+                    .download(file(server.url("/content").uri(), malformed, 1, hash(malformed)));
+
+            Assert.assertEquals(LargeSegmentContentClient.FORMAT_MISMATCH, result.reason());
+            Assert.assertNotNull(result.cause());
+            server.shutdown();
+        }
+    }
+
+    @Test
     public void preRolloutSkipsHashAndSniffButStillChecksSize() throws Exception {
         byte[] gzip = gzip("pre-rollout");
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
@@ -260,6 +293,22 @@ public class LargeSegmentContentClientTest {
             LargeSegmentContentResult.RetryableError throttled =
                     (LargeSegmentContentResult.RetryableError) client.download(file);
             Assert.assertEquals(17, throttled.retryAfter().delaySeconds().longValue());
+            Assert.assertEquals(429, throttled.statusCode().intValue());
+            String retryAt = DateTimeFormatter.RFC_1123_DATE_TIME.format(now.plusSeconds(15).atZone(ZoneOffset.UTC));
+            server.enqueue(new MockResponse().setResponseCode(503).setHeader("Retry-After", retryAt));
+            LargeSegmentContentResult.RetryableError dated =
+                    (LargeSegmentContentResult.RetryableError) client.download(file);
+            Assert.assertEquals(15, dated.retryAfter().delaySeconds().longValue());
+            server.enqueue(new MockResponse().setResponseCode(503).setHeader("Retry-After",
+                    DateTimeFormatter.RFC_1123_DATE_TIME.format(now.minusSeconds(1).atZone(ZoneOffset.UTC))));
+            LargeSegmentContentResult.RetryableError past =
+                    (LargeSegmentContentResult.RetryableError) client.download(file);
+            Assert.assertEquals(0, past.retryAfter().delaySeconds().longValue());
+            server.enqueue(new MockResponse().setResponseCode(503).setHeader("Retry-After", "invalid"));
+            LargeSegmentContentResult.RetryableError invalid =
+                    (LargeSegmentContentResult.RetryableError) client.download(file);
+            Assert.assertNull(invalid.retryAfter().delaySeconds());
+            Assert.assertEquals("invalid", invalid.retryAfter().value());
             server.enqueue(new MockResponse().setResponseCode(503));
             Assert.assertTrue(client.download(file) instanceof LargeSegmentContentResult.RetryableError);
             server.enqueue(new MockResponse().setResponseCode(502));
@@ -272,6 +321,51 @@ public class LargeSegmentContentClientTest {
                     ((LargeSegmentContentResult.Failure) client.download(file)).reason());
             server.shutdown();
         }
+    }
+
+    @Test
+    public void secondUnauthorizedIsTerminalFailure() throws Exception {
+        byte[] content = bytes("content");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(401));
+            server.enqueue(new MockResponse().setResponseCode(401));
+            TokenSource tokens = Mockito.mock(TokenSource.class);
+            Grant stale = new Grant("stale", 1000, null);
+            Mockito.when(tokens.current()).thenReturn(stale);
+            Mockito.when(tokens.refresh(stale)).thenReturn(new Grant("new", 2000, null));
+            LargeSegmentContentClient client = new LargeSegmentContentClient(new LargeSegmentHttpClient(apache, tokens));
+
+            LargeSegmentContentResult.Failure result = (LargeSegmentContentResult.Failure) client.download(
+                    file(server.url("/content").uri(), content, 0, hash(content)));
+
+            Assert.assertEquals("http_401", result.reason());
+            Assert.assertEquals(401, result.statusCode().intValue());
+            Assert.assertNotNull(result.cause());
+            Assert.assertEquals(2, server.getRequestCount());
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void authFailuresPreserveRetryability() throws Exception {
+        byte[] content = bytes("content");
+        LargeSegmentDefinitionV2.File file = file(URI.create("https://example.test/content"),
+                content, 0, hash(content));
+        CloseableHttpClient apache = Mockito.mock(CloseableHttpClient.class);
+        TokenSource retryableTokens = Mockito.mock(TokenSource.class);
+        Mockito.when(retryableTokens.current()).thenThrow(new AuthError("auth_unavailable", true));
+        LargeSegmentContentResult.RetryableError retryable = (LargeSegmentContentResult.RetryableError)
+                new LargeSegmentContentClient(new LargeSegmentHttpClient(apache, retryableTokens)).download(file);
+        Assert.assertEquals("auth_unavailable", retryable.reason());
+        Assert.assertNotNull(retryable.cause());
+
+        TokenSource terminalTokens = Mockito.mock(TokenSource.class);
+        Mockito.when(terminalTokens.current()).thenThrow(new AuthError("auth_rejected", false));
+        LargeSegmentContentResult.Failure terminal = (LargeSegmentContentResult.Failure)
+                new LargeSegmentContentClient(new LargeSegmentHttpClient(apache, terminalTokens)).download(file);
+        Assert.assertEquals("auth_rejected", terminal.reason());
+        Assert.assertNotNull(terminal.cause());
     }
 
     @Test
