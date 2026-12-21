@@ -1,0 +1,318 @@
+package io.split.client.largesegments;
+
+import io.split.auth.Grant;
+import io.split.auth.TokenSource;
+import io.split.client.dtos.LargeSegmentDefinitionV2;
+import io.split.storages.LargeSegmentConsumerStorage;
+import io.split.storages.LargeSegmentProducerStorage;
+import io.split.storages.memory.InMemoryLargeSegmentStorage;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
+import okhttp3.mockwebserver.SocketPolicy;
+import okio.Buffer;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.core5.http.HttpHeaders;
+import org.junit.Assert;
+import org.junit.Test;
+import org.mockito.Mockito;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.GZIPOutputStream;
+
+public class LargeSegmentContentClientTest {
+
+    @Test
+    public void gzipSnapshotIsVerifiedAndConsumedByStorage() throws Exception {
+        byte[] gzip = gzip("a\nb\n");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200)
+                    .setHeader("Content-Type", "application/gzip")
+                    .setBody(new Buffer().write(gzip)));
+            LargeSegmentContentClient client = client(server, apache);
+            LargeSegmentDefinitionV2.File file = file(server.url("/content/opaque?version=2").uri(),
+                    gzip, 1, hash(gzip));
+
+            LargeSegmentContentResult.Success result =
+                    (LargeSegmentContentResult.Success) client.download(file);
+            InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
+            LargeSegmentProducerStorage.ApplyResult applied = storage.applySnapshot(
+                    "segment", -1, 42, 2, result.decompressingStream());
+
+            Assert.assertTrue(applied instanceof LargeSegmentProducerStorage.Committed);
+            Assert.assertEquals(42, storage.changeNumber("segment"));
+            Assert.assertTrue(storage.contains("segment", "a").isMember());
+            Assert.assertTrue(storage.contains("segment", "b").isMember());
+            RecordedRequest request = server.takeRequest();
+            Assert.assertEquals("/content/opaque?version=2", request.getPath());
+            Assert.assertEquals("Bearer jwt", request.getHeader(HttpHeaders.AUTHORIZATION));
+            Assert.assertNull(request.getHeader(HttpHeaders.CONTENT_ENCODING));
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void uncompressedContentReturnsVerifiedBytes() throws Exception {
+        byte[] content = "a\nb\n".getBytes(StandardCharsets.UTF_8);
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(content)));
+            LargeSegmentContentResult.Success result = (LargeSegmentContentResult.Success) client(server, apache)
+                    .download(file(server.url("/content").uri(), content, 0, hash(content)));
+
+            try (InputStream stream = result.decompressingStream()) {
+                Assert.assertArrayEquals(content, bytes(stream));
+            }
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void sizeMismatchDiscardsContent() throws Exception {
+        byte[] content = bytes("short");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(content)));
+            LargeSegmentDefinitionV2.File file = file(server.url("/content").uri(), content, 0, hash(content));
+            file.size++;
+
+            LargeSegmentContentResult.Failure result =
+                    (LargeSegmentContentResult.Failure) client(server, apache).download(file);
+            Assert.assertEquals(LargeSegmentContentClient.SIZE_MISMATCH, result.reason());
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void hashMismatchDiscardsContent() throws Exception {
+        byte[] content = bytes("content");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(content)));
+            LargeSegmentDefinitionV2.File file = file(server.url("/content").uri(),
+                    content, 0, hash(bytes("different")));
+
+            LargeSegmentContentResult.Failure result =
+                    (LargeSegmentContentResult.Failure) client(server, apache).download(file);
+            Assert.assertEquals(LargeSegmentContentClient.HASH_MISMATCH, result.reason());
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void compressionSniffChecksBothDirections() throws Exception {
+        byte[] plain = bytes("plain");
+        byte[] gzip = gzip("gzip");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            LargeSegmentContentClient client = client(server, apache);
+
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(plain)));
+            LargeSegmentContentResult.Failure missingGzip = (LargeSegmentContentResult.Failure) client.download(
+                    file(server.url("/plain").uri(), plain, 1, hash(plain)));
+            Assert.assertEquals(LargeSegmentContentClient.FORMAT_MISMATCH, missingGzip.reason());
+
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(gzip)));
+            LargeSegmentContentResult.Failure unexpectedGzip = (LargeSegmentContentResult.Failure) client.download(
+                    file(server.url("/gzip").uri(), gzip, 0, hash(gzip)));
+            Assert.assertEquals(LargeSegmentContentClient.FORMAT_MISMATCH, unexpectedGzip.reason());
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void preRolloutSkipsHashAndSniffButStillChecksSize() throws Exception {
+        byte[] gzip = gzip("pre-rollout");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            LargeSegmentContentClient client = client(server, apache);
+
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(gzip)));
+            LargeSegmentContentResult.Success success = (LargeSegmentContentResult.Success) client.download(
+                    file(server.url("/pre-rollout").uri(), gzip, 0, null));
+            try (InputStream stream = success.decompressingStream()) {
+                Assert.assertArrayEquals(gzip, bytes(stream));
+            }
+
+            LargeSegmentDefinitionV2.File wrongSize = file(server.url("/pre-rollout").uri(), gzip, 0, null);
+            wrongSize.size++;
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(gzip)));
+            LargeSegmentContentResult.Failure failure =
+                    (LargeSegmentContentResult.Failure) client.download(wrongSize);
+            Assert.assertEquals(LargeSegmentContentClient.SIZE_MISMATCH, failure.reason());
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void truncatedBodyIsRetryableAndReturnsNoContent() throws Exception {
+        byte[] content = gzip("a\nb\n");
+        byte[] truncated = Arrays.copyOf(content, content.length - 5);
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200)
+                    .setHeader("Content-Length", content.length)
+                    .setBody(new Buffer().write(truncated))
+                    .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY));
+            LargeSegmentContentResult.RetryableError result = (LargeSegmentContentResult.RetryableError)
+                    client(server, apache).download(file(server.url("/content").uri(), content, 1, hash(content)));
+
+            Assert.assertEquals("network", result.reason());
+            Assert.assertNotNull(result.cause());
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void contentNotFoundHasTypedOutcome() throws Exception {
+        byte[] content = bytes("ignored");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(404));
+            LargeSegmentContentResult result = client(server, apache).download(
+                    file(server.url("/missing").uri(), content, 0, hash(content)));
+
+            Assert.assertTrue(result instanceof LargeSegmentContentResult.NotFound);
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void cancellationBetweenChunksDiscardsPartialContent() throws Exception {
+        byte[] content = bytes("chunked-content");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200)
+                    .setBody(new Buffer().write(content))
+                    .throttleBody(1, 10, TimeUnit.MILLISECONDS));
+            AtomicInteger checks = new AtomicInteger();
+            LargeSegmentContentResult result = client(server, apache).download(
+                    file(server.url("/content").uri(), content, 0, hash(content)),
+                    () -> checks.incrementAndGet() > 1);
+
+            Assert.assertTrue(result instanceof LargeSegmentContentResult.Cancelled);
+            Assert.assertEquals(2, checks.get());
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void httpOutcomesPreserveRetryMetadata() throws Exception {
+        byte[] content = bytes("content");
+        Instant now = Instant.parse("2026-12-18T00:00:00Z");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            LargeSegmentContentClient client = new LargeSegmentContentClient(
+                    new LargeSegmentHttpClient(apache, tokens()), Clock.fixed(now, ZoneOffset.UTC));
+            LargeSegmentDefinitionV2.File file = file(server.url("/content").uri(), content, 0, hash(content));
+
+            server.enqueue(new MockResponse().setResponseCode(403));
+            Assert.assertTrue(client.download(file) instanceof LargeSegmentContentResult.Forbidden);
+            server.enqueue(new MockResponse().setResponseCode(429).setHeader("Retry-After", "17"));
+            LargeSegmentContentResult.RetryableError throttled =
+                    (LargeSegmentContentResult.RetryableError) client.download(file);
+            Assert.assertEquals(17, throttled.retryAfter().delaySeconds().longValue());
+            server.enqueue(new MockResponse().setResponseCode(503));
+            Assert.assertTrue(client.download(file) instanceof LargeSegmentContentResult.RetryableError);
+            server.enqueue(new MockResponse().setResponseCode(502));
+            Assert.assertTrue(client.download(file) instanceof LargeSegmentContentResult.RetryableError);
+            server.enqueue(new MockResponse().setResponseCode(400));
+            Assert.assertEquals("http_400",
+                    ((LargeSegmentContentResult.Failure) client.download(file)).reason());
+            server.enqueue(new MockResponse().setResponseCode(204));
+            Assert.assertEquals("http_204",
+                    ((LargeSegmentContentResult.Failure) client.download(file)).reason());
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void validHashTruncatedGzipCannotCommitPartialStorage() throws Exception {
+        byte[] gzip = gzip("a\nb\n");
+        byte[] truncated = Arrays.copyOf(gzip, gzip.length - 4);
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(truncated)));
+            LargeSegmentContentResult.Success result = (LargeSegmentContentResult.Success) client(server, apache)
+                    .download(file(server.url("/content").uri(), truncated, 1, hash(truncated)));
+            InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
+
+            LargeSegmentProducerStorage.ApplyResult applied = storage.applySnapshot(
+                    "segment", -1, 42, 2, result.decompressingStream());
+
+            Assert.assertTrue(applied instanceof LargeSegmentProducerStorage.Error);
+            Assert.assertEquals(LargeSegmentProducerStorage.STREAM_ERROR,
+                    ((LargeSegmentProducerStorage.Error) applied).reason());
+            Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                    storage.contains("segment", "a").state());
+            server.shutdown();
+        }
+    }
+
+    private static LargeSegmentContentClient client(MockWebServer server, CloseableHttpClient apache) {
+        return new LargeSegmentContentClient(new LargeSegmentHttpClient(apache, tokens()));
+    }
+
+    private static TokenSource tokens() {
+        TokenSource tokens = Mockito.mock(TokenSource.class);
+        try {
+            Mockito.when(tokens.current()).thenReturn(new Grant("jwt", 2000, null));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        return tokens;
+    }
+
+    private static CloseableHttpClient apache() {
+        return HttpClients.custom().disableContentCompression().disableAutomaticRetries().disableRedirectHandling().build();
+    }
+
+    private static LargeSegmentDefinitionV2.File file(URI url, byte[] content, int compression, String hash) {
+        LargeSegmentDefinitionV2.File file = new LargeSegmentDefinitionV2.File();
+        file.url = url.toString();
+        file.compression = compression;
+        file.size = content.length;
+        file.hash = hash;
+        return file;
+    }
+
+    private static String hash(byte[] content) throws Exception {
+        return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(content));
+    }
+
+    private static byte[] gzip(String value) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(output)) {
+            gzip.write(bytes(value));
+        }
+        return output.toByteArray();
+    }
+
+    private static byte[] bytes(String value) {
+        return value.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static byte[] bytes(InputStream input) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[128];
+        int read;
+        while ((read = input.read(buffer)) != -1) {
+            output.write(buffer, 0, read);
+        }
+        return output.toByteArray();
+    }
+}
