@@ -186,6 +186,27 @@ public class LargeSegmentRfdClientTest {
         }
     }
 
+    @Test
+    public void fileSizePresenceIsPreserved() throws Exception {
+        String template = "{\"v\":\"2.0\",\"t\":\"LS_NEW_DEFINITION\",\"cn\":42,"
+                + "\"sn\":{\"u\":\"https://example.test/content\",\"f\":1,\"c\":0%s}}";
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(String.format(template, "")));
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(String.format(template, ",\"s\":0")));
+            LargeSegmentRfdClient client = client(server, apache);
+
+            LargeSegmentDefinitionV2.File absent = ((RfdResult.Success) client.fetch("segment")).definition().snapshot;
+            Assert.assertTrue(absent instanceof LargeSegmentContentFile);
+            Assert.assertFalse(((LargeSegmentContentFile) absent).sizePresent());
+            LargeSegmentDefinitionV2.File zero = ((RfdResult.Success) client.fetch("segment")).definition().snapshot;
+            Assert.assertTrue(zero instanceof LargeSegmentContentFile);
+            Assert.assertTrue(((LargeSegmentContentFile) zero).sizePresent());
+            Assert.assertEquals(0, zero.size);
+            server.shutdown();
+        }
+    }
+
     private static LargeSegmentRfdClient client(MockWebServer server, CloseableHttpClient apache) {
         return new LargeSegmentRfdClient(server.url("/").uri(), new LargeSegmentHttpClient(apache, tokens()));
     }

@@ -5,9 +5,15 @@ import java.io.InputStream;
 public interface LargeSegmentContentResult {
     final class Success implements LargeSegmentContentResult {
         private final InputStream _decompressingStream;
+        private final int _chunkCount;
 
-        Success(InputStream decompressingStream) {
+        Success(InputStream decompressingStream, int chunkCount) {
             _decompressingStream = decompressingStream;
+            _chunkCount = chunkCount;
+        }
+
+        int chunkCount() {
+            return _chunkCount;
         }
 
         /** The caller owns and must close this stream. */

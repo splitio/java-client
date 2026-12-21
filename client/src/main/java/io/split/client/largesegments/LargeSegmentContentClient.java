@@ -1,5 +1,6 @@
 package io.split.client.largesegments;
 
+import com.google.common.net.InetAddresses;
 import io.split.auth.AuthError;
 import io.split.client.dtos.LargeSegmentDefinitionV2;
 import org.apache.hc.core5.http.HttpStatus;
@@ -29,25 +30,35 @@ public final class LargeSegmentContentClient {
     private static final int BUFFER_SIZE = 8192;
     private static final int COMPRESSION_NONE = 0;
     private static final int COMPRESSION_GZIP = 1;
+    private static final long DEFAULT_MAX_UNDECLARED_CONTENT_BYTES = 256L * 1024 * 1024;
 
     private final LargeSegmentHttpClient _httpClient;
     private final Clock _clock;
+    private final long _maxUndeclaredContentBytes;
 
     public LargeSegmentContentClient(LargeSegmentHttpClient httpClient) {
-        this(httpClient, Clock.systemUTC());
+        this(httpClient, Clock.systemUTC(), DEFAULT_MAX_UNDECLARED_CONTENT_BYTES);
     }
 
     LargeSegmentContentClient(LargeSegmentHttpClient httpClient, Clock clock) {
-        _httpClient = Objects.requireNonNull(httpClient, "httpClient");
-        _clock = Objects.requireNonNull(clock, "clock");
+        this(httpClient, clock, DEFAULT_MAX_UNDECLARED_CONTENT_BYTES);
     }
 
-    /** Phase 1 requires the declared size and enforces it for ordinary and pre-rollout objects. */
+    LargeSegmentContentClient(LargeSegmentHttpClient httpClient, Clock clock, long maxUndeclaredContentBytes) {
+        _httpClient = Objects.requireNonNull(httpClient, "httpClient");
+        _clock = Objects.requireNonNull(clock, "clock");
+        if (maxUndeclaredContentBytes <= 0) {
+            throw new IllegalArgumentException("maxUndeclaredContentBytes must be positive");
+        }
+        _maxUndeclaredContentBytes = maxUndeclaredContentBytes;
+    }
+
+    /** Enforces declared sizes and applies a bounded download limit when the optional size is absent. */
     public LargeSegmentContentResult download(LargeSegmentDefinitionV2.File file) {
         return download(file, () -> false);
     }
 
-    /** Phase 1 requires the declared size and enforces it for ordinary and pre-rollout objects. */
+    /** Enforces declared sizes and applies a bounded download limit when the optional size is absent. */
     public LargeSegmentContentResult download(LargeSegmentDefinitionV2.File file, BooleanSupplier cancelled) {
         Objects.requireNonNull(file, "file");
         Objects.requireNonNull(cancelled, "cancelled");
@@ -71,9 +82,11 @@ public final class LargeSegmentContentClient {
         if (file.compression != COMPRESSION_NONE && (file.hash == null || file.hash.isEmpty())) {
             return new LargeSegmentContentResult.Failure(LargeSegmentDefinitionV2.DTO_MALFORMED, null, null);
         }
-        if (file.size < 0 || file.size > Integer.MAX_VALUE) {
+        boolean sizePresent = hasDeclaredSize(file);
+        if (sizePresent && (file.size < 0 || file.size > Integer.MAX_VALUE)) {
             return new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null);
         }
+        long sizeLimit = sizePresent ? file.size : _maxUndeclaredContentBytes;
         try (LargeSegmentHttpResponse response = _httpClient.get(target)) {
             if (response.statusCode() != HttpStatus.SC_OK) {
                 return new LargeSegmentContentResult.Failure(
@@ -85,6 +98,8 @@ public final class LargeSegmentContentClient {
             List<InputStream> contentChunks = new ArrayList<>();
             byte[] gzipPrefix = new byte[2];
             int gzipPrefixSize = 0;
+            byte[] currentChunk = new byte[BUFFER_SIZE];
+            int currentChunkSize = 0;
             byte[] buffer = new byte[BUFFER_SIZE];
             long actualSize = 0;
             while (true) {
@@ -96,22 +111,36 @@ public final class LargeSegmentContentClient {
                     break;
                 }
                 actualSize += read;
-                if (actualSize > file.size) {
+                if (actualSize > sizeLimit) {
                     return new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null);
                 }
                 if (read == 0) {
                     continue;
                 }
-                contentChunks.add(new ByteArrayInputStream(Arrays.copyOf(buffer, read)));
                 if (gzipPrefixSize < gzipPrefix.length) {
                     int prefixBytes = Math.min(gzipPrefix.length - gzipPrefixSize, read);
                     System.arraycopy(buffer, 0, gzipPrefix, gzipPrefixSize, prefixBytes);
                     gzipPrefixSize += prefixBytes;
                 }
                 digest.update(buffer, 0, read);
+                int readOffset = 0;
+                while (readOffset < read) {
+                    int copied = Math.min(BUFFER_SIZE - currentChunkSize, read - readOffset);
+                    System.arraycopy(buffer, readOffset, currentChunk, currentChunkSize, copied);
+                    currentChunkSize += copied;
+                    readOffset += copied;
+                    if (currentChunkSize == BUFFER_SIZE) {
+                        contentChunks.add(new ByteArrayInputStream(currentChunk));
+                        currentChunk = new byte[BUFFER_SIZE];
+                        currentChunkSize = 0;
+                    }
+                }
+            }
+            if (currentChunkSize > 0) {
+                contentChunks.add(new ByteArrayInputStream(Arrays.copyOf(currentChunk, currentChunkSize)));
             }
 
-            if (actualSize != file.size) {
+            if (sizePresent && actualSize != file.size) {
                 return new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null);
             }
             boolean preRollout = file.compression == COMPRESSION_NONE && file.hash == null;
@@ -132,7 +161,7 @@ public final class LargeSegmentContentClient {
                 InputStream stream = new SequenceInputStream(Collections.enumeration(contentChunks));
                 return new LargeSegmentContentResult.Success(file.compression == COMPRESSION_GZIP
                         ? new GZIPInputStream(stream)
-                        : stream);
+                        : stream, contentChunks.size());
             } catch (IOException e) {
                 return new LargeSegmentContentResult.Failure(FORMAT_MISMATCH, null, e);
             }
@@ -170,9 +199,22 @@ public final class LargeSegmentContentClient {
     }
 
 
+    private static boolean hasDeclaredSize(LargeSegmentDefinitionV2.File file) {
+        return !(file instanceof LargeSegmentContentFile) || ((LargeSegmentContentFile) file).sizePresent();
+    }
+
     private static boolean isLoopback(String host) {
-        return "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)
-                || "::1".equals(host) || "[::1]".equals(host);
+        if ("localhost".equalsIgnoreCase(host)) {
+            return true;
+        }
+        String address = host != null && host.startsWith("[") && host.endsWith("]")
+                ? host.substring(1, host.length() - 1)
+                : host;
+        try {
+            return InetAddresses.forString(address).isLoopbackAddress();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     private static MessageDigest newSha256() {

@@ -1,12 +1,13 @@
 package io.split.client.largesegments;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import com.google.gson.JsonSyntaxException;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
 import com.google.gson.stream.MalformedJsonException;
 import io.split.auth.AuthError;
 import io.split.client.dtos.LargeSegmentDefinitionV2;
-import io.split.client.utils.Json;
 import org.apache.hc.core5.http.HttpStatus;
 import org.apache.hc.core5.net.URIBuilder;
 
@@ -20,6 +21,10 @@ import java.util.List;
 import java.util.Objects;
 
 public final class LargeSegmentRfdClient {
+    private static final Gson GSON = new GsonBuilder()
+            .registerTypeAdapter(LargeSegmentDefinitionV2.File.class, new LargeSegmentContentFileDeserializer())
+            .create();
+
     private final URI _rootTarget;
     private final LargeSegmentHttpClient _httpClient;
     private final Clock _clock;
@@ -63,7 +68,7 @@ public final class LargeSegmentRfdClient {
             }
             try {
                 JsonReader reader = new JsonReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8));
-                LargeSegmentDefinitionV2 definition = Json.fromJson(reader, LargeSegmentDefinitionV2.class);
+                LargeSegmentDefinitionV2 definition = GSON.fromJson(reader, LargeSegmentDefinitionV2.class);
                 if (reader.peek() != JsonToken.END_DOCUMENT) {
                     throw new JsonSyntaxException("Trailing content after large segment definition");
                 }

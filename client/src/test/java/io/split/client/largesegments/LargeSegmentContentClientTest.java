@@ -91,6 +91,26 @@ public class LargeSegmentContentClientTest {
     }
 
     @Test
+    public void fragmentedReadsAreCoalescedIntoFixedSizeChunks() throws Exception {
+        byte[] content = new byte[8192 + 100];
+        Arrays.fill(content, (byte) 'a');
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200)
+                    .setBody(new Buffer().write(content))
+                    .throttleBody(1, 1, TimeUnit.NANOSECONDS));
+            LargeSegmentContentResult.Success result = (LargeSegmentContentResult.Success) client(server, apache)
+                    .download(file(server.url("/content").uri(), content, 0, hash(content)));
+
+            Assert.assertEquals(2, result.chunkCount());
+            try (InputStream stream = result.decompressingStream()) {
+                Assert.assertArrayEquals(content, bytes(stream));
+            }
+            server.shutdown();
+        }
+    }
+
+    @Test
     public void largeDeclaredSizeOnHttpFailureDoesNotAllocateContent() throws Exception {
         byte[] content = bytes("ignored");
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
@@ -187,16 +207,54 @@ public class LargeSegmentContentClientTest {
     }
 
     @Test
-    public void absentSizeDefaultsToZeroAndRejectsNonemptyPreRolloutBody() throws Exception {
+    public void absentSizeAllowsPreRolloutBodyWithinUndeclaredLimit() throws Exception {
         byte[] content = bytes("pre-rollout");
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
             server.start();
             server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(content)));
-            LargeSegmentDefinitionV2.File file = file(server.url("/content").uri(), content, 0, null);
+            LargeSegmentDefinitionV2.File file = new LargeSegmentContentFile(
+                    file(server.url("/content").uri(), content, 0, null), false);
+
+            LargeSegmentContentResult.Success result =
+                    (LargeSegmentContentResult.Success) client(server, apache).download(file);
+            try (InputStream stream = result.decompressingStream()) {
+                Assert.assertArrayEquals(content, bytes(stream));
+            }
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void declaredZeroStillRejectsNonemptyPreRolloutBody() throws Exception {
+        byte[] content = bytes("pre-rollout");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(content)));
+            LargeSegmentDefinitionV2.File file = new LargeSegmentContentFile(
+                    file(server.url("/content").uri(), content, 0, null), true);
             file.size = 0;
 
             LargeSegmentContentResult.Failure result =
                     (LargeSegmentContentResult.Failure) client(server, apache).download(file);
+
+            Assert.assertEquals(LargeSegmentContentClient.SIZE_MISMATCH, result.reason());
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void absentSizeHasSeparateSafetyLimit() throws Exception {
+        byte[] content = bytes("abc");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(content)));
+            LargeSegmentContentClient client = new LargeSegmentContentClient(
+                    new LargeSegmentHttpClient(apache, tokens()), Clock.systemUTC(), 2);
+            LargeSegmentDefinitionV2.File file = new LargeSegmentContentFile(
+                    file(server.url("/content").uri(), content, 0, null), false);
+
+            LargeSegmentContentResult.Failure result =
+                    (LargeSegmentContentResult.Failure) client.download(file);
 
             Assert.assertEquals(LargeSegmentContentClient.SIZE_MISMATCH, result.reason());
             server.shutdown();
@@ -452,6 +510,21 @@ public class LargeSegmentContentClientTest {
                 new LargeSegmentContentClient(new LargeSegmentHttpClient(apache, terminalTokens)).download(file);
         Assert.assertEquals("auth_rejected", terminal.reason());
         Assert.assertNotNull(terminal.cause());
+    }
+
+    @Test
+    public void loopbackHttpRecognizesFullIpv4RangeAndExpandedIpv6() throws Exception {
+        byte[] content = bytes("content");
+        String[] urls = {"http://127.0.0.2/content", "http://[0:0:0:0:0:0:0:1]/content"};
+        CloseableHttpClient apache = Mockito.mock(CloseableHttpClient.class);
+        LargeSegmentContentClient client = new LargeSegmentContentClient(new LargeSegmentHttpClient(apache, tokens()));
+        for (String url : urls) {
+            LargeSegmentDefinitionV2.File file = file(URI.create(url), content, 2, hash(content));
+            LargeSegmentContentResult.Failure result =
+                    (LargeSegmentContentResult.Failure) client.download(file);
+            Assert.assertEquals(LargeSegmentContentClient.FORMAT_MISMATCH, result.reason());
+        }
+        Mockito.verifyZeroInteractions(apache);
     }
 
     @Test
