@@ -397,7 +397,8 @@ public class LargeSegmentContentClientTest {
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
             server.start();
             LargeSegmentContentClient client = client(server, apache);
-            String[] urls = {"/relative", "ftp://example.test/content", "https:///missing-host", "not a uri"};
+            String[] urls = {"/relative", "ftp://example.test/content", "https:///missing-host", "not a uri",
+                    "https://example.test:65536/content"};
             for (String url : urls) {
                 LargeSegmentDefinitionV2.File invalid = file(URI.create("https://example.test/content"),
                         content, 0, hash(content));

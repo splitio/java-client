@@ -49,7 +49,8 @@ public final class LargeSegmentContentClient {
         try {
             target = URI.create(file.url);
             String scheme = target.getScheme();
-            if (!target.isAbsolute() || target.getHost() == null
+            int port = target.getPort();
+            if (!target.isAbsolute() || target.getHost() == null || port < -1 || port > 65535
                     || !("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
                 return new LargeSegmentContentResult.Failure("invalid_url", null, null);
             }
