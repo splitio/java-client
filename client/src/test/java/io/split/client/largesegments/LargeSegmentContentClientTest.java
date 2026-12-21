@@ -263,6 +263,26 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    @Test
+    public void unroutableUrlsAreNonRetryableAndNeverRequested() throws Exception {
+        byte[] content = bytes("content");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            LargeSegmentContentClient client = client(server, apache);
+            String[] urls = {"/relative", "ftp://example.test/content", "https:///missing-host", "not a uri"};
+            for (String url : urls) {
+                LargeSegmentDefinitionV2.File invalid = file(URI.create("https://example.test/content"),
+                        content, 0, hash(content));
+                invalid.url = url;
+                LargeSegmentContentResult.Failure result =
+                        (LargeSegmentContentResult.Failure) client.download(invalid);
+                Assert.assertEquals("invalid_url", result.reason());
+            }
+            Assert.assertEquals(0, server.getRequestCount());
+            server.shutdown();
+        }
+    }
+
     private static LargeSegmentContentClient client(MockWebServer server, CloseableHttpClient apache) {
         return new LargeSegmentContentClient(new LargeSegmentHttpClient(apache, tokens()));
     }

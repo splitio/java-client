@@ -52,6 +52,11 @@ public final class LargeSegmentContentClient {
         final URI target;
         try {
             target = URI.create(file.url);
+            String scheme = target.getScheme();
+            if (!target.isAbsolute() || target.getHost() == null
+                    || !("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
+                return new LargeSegmentContentResult.Failure("invalid_url", null, null);
+            }
         } catch (RuntimeException e) {
             return new LargeSegmentContentResult.Failure("invalid_url", null, e);
         }
