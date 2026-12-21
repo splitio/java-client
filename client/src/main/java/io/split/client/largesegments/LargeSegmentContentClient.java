@@ -71,7 +71,8 @@ public final class LargeSegmentContentClient {
             }
 
             MessageDigest digest = newSha256();
-            ByteArrayOutputStream downloaded = new ByteArrayOutputStream();
+            ByteArrayOutputStream downloaded = new ByteArrayOutputStream(
+                    (int) Math.min(Math.max(file.size, 0), BUFFER_SIZE));
             InputStream body = response.body();
             byte[] buffer = new byte[BUFFER_SIZE];
             long actualSize = 0;
@@ -83,9 +84,12 @@ public final class LargeSegmentContentClient {
                 if (read < 0) {
                     break;
                 }
+                actualSize += read;
+                if (actualSize > file.size) {
+                    return new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null);
+                }
                 downloaded.write(buffer, 0, read);
                 digest.update(buffer, 0, read);
-                actualSize += read;
             }
 
             if (actualSize != file.size) {

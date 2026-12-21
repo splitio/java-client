@@ -12,12 +12,17 @@ import okhttp3.mockwebserver.RecordedRequest;
 import okhttp3.mockwebserver.SocketPolicy;
 import okio.Buffer;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.HttpHeaders;
+import org.apache.hc.core5.http.io.entity.InputStreamEntity;
+import org.apache.hc.core5.http.message.BasicClassicHttpResponse;
 import org.junit.Assert;
 import org.junit.Test;
 import org.mockito.Mockito;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -95,6 +100,35 @@ public class LargeSegmentContentClientTest {
             Assert.assertEquals(LargeSegmentContentClient.SIZE_MISMATCH, result.reason());
             server.shutdown();
         }
+    }
+
+    @Test
+    public void oversizedBodyStopsAfterFirstExcessChunk() throws Exception {
+        AtomicInteger reads = new AtomicInteger();
+        AtomicInteger closed = new AtomicInteger();
+        InputStream body = new ByteArrayInputStream(new byte[16 * 1024]) {
+            @Override
+            public int read(byte[] buffer, int offset, int length) {
+                reads.incrementAndGet();
+                return super.read(buffer, offset, length);
+            }
+        };
+        BasicClassicHttpResponse classic = new BasicClassicHttpResponse(200);
+        classic.setEntity(new InputStreamEntity(body, -1, ContentType.APPLICATION_OCTET_STREAM));
+        CloseableHttpResponse response = CloseableHttpResponse.create(classic,
+                (closeable, mode) -> closed.incrementAndGet());
+        CloseableHttpClient apache = Mockito.mock(CloseableHttpClient.class);
+        Mockito.when(apache.execute(Mockito.anyObject())).thenReturn(response);
+        LargeSegmentContentClient client = new LargeSegmentContentClient(new LargeSegmentHttpClient(apache, tokens()));
+        LargeSegmentDefinitionV2.File file = file(URI.create("https://example.test/content"),
+                new byte[] {1}, 0, "unused");
+
+        LargeSegmentContentResult.Failure result =
+                (LargeSegmentContentResult.Failure) client.download(file);
+
+        Assert.assertEquals(LargeSegmentContentClient.SIZE_MISMATCH, result.reason());
+        Assert.assertEquals(1, reads.get());
+        Assert.assertEquals(1, closed.get());
     }
 
     @Test
