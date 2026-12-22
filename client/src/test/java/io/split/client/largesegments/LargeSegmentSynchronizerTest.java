@@ -1150,9 +1150,9 @@ public class LargeSegmentSynchronizerTest {
             });
             fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
             await(() -> fixture.server.getRequestCount() == 1);
-            fixture.synchronizer.onDefinitionUpdate("seg", 1, 10000);
+            fixture.synchronizer.onDefinitionUpdate("seg", 1, 200);
             fixture.synchronizer.onDefinitionsChanged(Collections.emptySet());
-            Thread.sleep(100);
+            Thread.sleep(300);
             Assert.assertEquals(1, fixture.server.getRequestCount());
         }
     }
@@ -1169,9 +1169,9 @@ public class LargeSegmentSynchronizerTest {
             });
             fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
             await(() -> fixture.server.getRequestCount() == 1);
-            fixture.synchronizer.onDefinitionUpdate("seg", 1, 10000);
+            fixture.synchronizer.onDefinitionUpdate("seg", 1, 200);
             fixture.synchronizer.shutdown();
-            Thread.sleep(100);
+            Thread.sleep(300);
             Assert.assertEquals(1, fixture.server.getRequestCount());
         }
     }
