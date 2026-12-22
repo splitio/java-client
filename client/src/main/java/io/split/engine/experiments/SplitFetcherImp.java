@@ -138,7 +138,11 @@ public class SplitFetcherImp implements SplitFetcher {
     public void run() {
         FetchResult result = this.forceRefresh(new FetchOptions.Builder().cacheControlHeaders(false).build());
         if (result.isSuccess() && _definitionsChangedListener != null) {
-            _definitionsChangedListener.run();
+            try {
+                _definitionsChangedListener.run();
+            } catch (RuntimeException e) {
+                _log.warn("Large segment definition-change listener failed; polling will continue", e);
+            }
         }
     }
 

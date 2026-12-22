@@ -244,18 +244,19 @@ public final class LargeSegmentSynchronizer {
     }
 
     private void runSlot(Slot slot, Trigger trigger) {
-        Outcome outcome;
+        Outcome outcome = Outcome.retry(null);
         try {
             outcome = synchronize(slot, trigger._forceFullSync);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             if (_shutdown.get()) {
                 outcome = Outcome.success();
             } else {
-                _log.warn("Large segment {} sync failed unexpectedly", slot._name, e);
+                _log.error("Large segment {} sync failed unexpectedly", slot._name, e);
                 outcome = Outcome.retry(null);
             }
+        } finally {
+            finish(slot, trigger, outcome);
         }
-        finish(slot, trigger, outcome);
     }
 
     private Outcome synchronize(Slot slot, boolean forceFullSync) {

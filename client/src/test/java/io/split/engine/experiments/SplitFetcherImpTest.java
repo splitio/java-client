@@ -221,7 +221,7 @@ public class SplitFetcherImpTest {
     }
 
     @Test
-    public void pollingRunNotifiesDefinitionListenerOnlyAfterSuccess() throws Exception {
+    public void pollingRunNotifiesAfterSuccessAndContainsListenerFailures() throws Exception {
         SplitChangeFetcher changeFetcher = Mockito.mock(SplitChangeFetcher.class);
         SplitChange change = new SplitChange();
         change.featureFlags = new ChangeDto<>();
@@ -245,6 +245,14 @@ public class SplitFetcherImpTest {
                 .thenThrow(new IllegalStateException("failure"));
         fetcher.run();
         Mockito.verify(listener, Mockito.times(1)).run();
+
+        Mockito.doReturn(change).when(changeFetcher).fetch(Mockito.anyLong(), Mockito.anyLong(), Mockito.any());
+        Mockito.doThrow(new RuntimeException("listener failure")).when(listener).run();
+        fetcher.run();
+        Mockito.verify(listener, Mockito.times(2)).run();
+        Mockito.doNothing().when(listener).run();
+        fetcher.run();
+        Mockito.verify(listener, Mockito.times(3)).run();
     }
 
     @Test

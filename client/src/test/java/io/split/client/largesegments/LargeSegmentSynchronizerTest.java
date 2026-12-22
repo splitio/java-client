@@ -390,6 +390,21 @@ public class LargeSegmentSynchronizerTest {
     }
 
     @Test
+    public void errorDuringSyncReleasesSlotAndRetries() throws Exception {
+        InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(1));
+        try (Fixture fixture = new Fixture(10000, spy)) {
+            Mockito.doThrow(new StackOverflowError("test")).doCallRealMethod().when(spy).changeNumber("seg");
+            fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/snapshot", 1)));
+            fixture.server.enqueue(new MockResponse().setBody("a\n"));
+
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+
+            await(() -> fixture.storage.contains("seg", "a").isMember());
+            Mockito.verify(spy, Mockito.atLeast(2)).changeNumber("seg");
+        }
+    }
+
+    @Test
     public void capacityAdmissionFailureDoesNotDownloadOrRetryImmediately() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
             fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/unused", 2)));
