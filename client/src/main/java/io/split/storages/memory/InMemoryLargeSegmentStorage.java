@@ -84,7 +84,7 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
 
     @Override
     public CommitToken commitToken(String name) {
-        return start(name);
+        return name == null ? null : start(name);
     }
 
     @Override
@@ -93,6 +93,9 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
             return false;
         }
         BuildStart start = commitStart(token);
+        if (start == null || name == null) {
+            return false;
+        }
         synchronized (_writerLock) {
             if (_segments.get(name) != start._slot || start._slot.get() != start._generation) {
                 return false;
@@ -117,6 +120,10 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
     public ApplyResult applySnapshot(CommitToken token, String name, long expectedStartCn, long targetCn, long k,
                                      InputStream decompressingStream) {
         BuildStart start = commitStart(token);
+        if (start == null || name == null) {
+            closeInvalidSnapshot(name, decompressingStream);
+            return new StaleCommit();
+        }
         KeyData candidate;
         try {
             candidate = parseSnapshot(decompressingStream);
@@ -165,6 +172,9 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
 
     private ApplyResult applyDeltaChainInternal(String name, BuildStart start, long expectedStartCn, long targetCn,
                                                 List<DeltaHop> orderedHops) {
+        if (start == null || name == null) {
+            return new StaleCommit();
+        }
         Generation base = start._generation;
         if (base == null || (base._state != State.VALID && base._state != State.EMPTY)) {
             return new Invalid(DELTA_INVALID);
@@ -210,6 +220,9 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
     @Override
     public ApplyResult setEmpty(CommitToken token, String name, long expectedStartCn, long cn) {
         BuildStart start = commitStart(token);
+        if (start == null || name == null) {
+            return new StaleCommit();
+        }
         synchronized (_writerLock) {
             if (!canCommit(name, start, expectedStartCn)) {
                 return new StaleCommit();
@@ -264,10 +277,7 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
     }
 
     private static BuildStart commitStart(CommitToken token) {
-        if (!(token instanceof BuildStart)) {
-            throw new IllegalArgumentException("Invalid large segment commit token");
-        }
-        return (BuildStart) token;
+        return token instanceof BuildStart ? (BuildStart) token : null;
     }
 
     private BuildStart start(String name) {
@@ -293,6 +303,14 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
         }
         if (!diagnostic.equals(_capacityLogDiagnostics.put(name, diagnostic))) {
             _log.error("Large segment {} requires {} keys, exceeding memory cap {}", name, requestedKeys, _maxKeys);
+        }
+    }
+
+    private static void closeInvalidSnapshot(String name, InputStream stream) {
+        try (InputStream input = stream) {
+            // Invalid commits still own and must close their downloaded stream.
+        } catch (IOException e) {
+            _log.warn("Error closing invalid large segment {} snapshot stream", name, e);
         }
     }
 

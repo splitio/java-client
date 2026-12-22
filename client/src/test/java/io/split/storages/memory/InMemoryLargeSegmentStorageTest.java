@@ -326,6 +326,43 @@ public class InMemoryLargeSegmentStorageTest {
         Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY, storage.contains("segment", "stale").state());
     }
 
+    /** Covers tokenApisRejectInvalidInputsWithoutThrowing. */
+    @Test
+    public void tokenApisRejectInvalidInputsWithoutThrowing() {
+        InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(1);
+        LargeSegmentProducerStorage.CommitToken valid = storage.commitToken("segment");
+        LargeSegmentProducerStorage.CommitToken foreign = new LargeSegmentProducerStorage.CommitToken() { };
+        Assert.assertNull(storage.commitToken(null));
+        Assert.assertFalse(storage.canAdmit(null, "segment", 1));
+        Assert.assertFalse(storage.canAdmit(valid, null, 1));
+        Assert.assertFalse(storage.canAdmit(foreign, "segment", 1));
+        assertStale(storage.applySnapshot(null, "segment", -1, 1, 1, emptyStream()));
+        assertStale(storage.applySnapshot(valid, null, -1, 1, 1, emptyStream()));
+        assertStale(storage.applySnapshot(foreign, "segment", -1, 1, 1, emptyStream()));
+        assertStale(storage.applyDeltaChain(null, "segment", -1, 1, Collections.emptyList()));
+        assertStale(storage.applyDeltaChain(valid, null, -1, 1, Collections.emptyList()));
+        assertStale(storage.applyDeltaChain(foreign, "segment", -1, 1, Collections.emptyList()));
+        assertStale(storage.setEmpty(null, "segment", -1, 1));
+        assertStale(storage.setEmpty(valid, null, -1, 1));
+        assertStale(storage.setEmpty(foreign, "segment", -1, 1));
+        Assert.assertTrue(storage.segmentNames().isEmpty());
+    }
+
+    /** Covers legacyStorageUsesDefaultTokenMethods. */
+    @Test
+    public void legacyStorageUsesDefaultTokenMethods() {
+        LegacyStorage storage = new LegacyStorage();
+        Assert.assertNull(storage.commitToken("segment"));
+        Assert.assertTrue(storage.canAdmit(null, "segment", 1));
+        Assert.assertTrue(storage.applySnapshot(null, "segment", -1, 1, 1, emptyStream())
+                instanceof LargeSegmentProducerStorage.Committed);
+        Assert.assertTrue(storage.applyDeltaChain(null, "segment", -1, 1, Collections.emptyList())
+                instanceof LargeSegmentProducerStorage.Committed);
+        Assert.assertTrue(storage.setEmpty(null, "segment", -1, 1)
+                instanceof LargeSegmentProducerStorage.Committed);
+        Assert.assertEquals(4, storage._delegations);
+    }
+
     /** Covers capacityLogDiagnosticsAreBounded. */
     @Test
     public void capacityLogDiagnosticsAreBounded() {
@@ -712,6 +749,65 @@ public class InMemoryLargeSegmentStorageTest {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new AssertionError(e);
+        }
+    }
+
+    private static ByteArrayInputStream emptyStream() {
+        return new ByteArrayInputStream(new byte[0]);
+    }
+
+    private static void assertStale(LargeSegmentProducerStorage.ApplyResult result) {
+        Assert.assertTrue(result instanceof LargeSegmentProducerStorage.StaleCommit);
+    }
+
+    private static final class LegacyStorage implements LargeSegmentProducerStorage {
+        private int _delegations;
+
+        @Override
+        public long changeNumber(String name) {
+            return -1;
+        }
+
+        @Override
+        public Set<String> segmentNames() {
+            return Collections.emptySet();
+        }
+
+        @Override
+        public List<Integer> acceptedFormats() {
+            return Collections.singletonList(1);
+        }
+
+        @Override
+        public boolean canAdmit(String name, long k) {
+            _delegations++;
+            return true;
+        }
+
+        @Override
+        public ApplyResult applySnapshot(String name, long expectedStartCn, long targetCn, long k, InputStream stream) {
+            _delegations++;
+            return new Committed(targetCn, (int) k);
+        }
+
+        @Override
+        public ApplyResult applyDeltaChain(String name, long expectedStartCn, long targetCn, List<DeltaHop> hops) {
+            _delegations++;
+            return new Committed(targetCn, hops.size());
+        }
+
+        @Override
+        public ApplyResult setEmpty(String name, long expectedStartCn, long cn) {
+            _delegations++;
+            return new Committed(cn, 0);
+        }
+
+        @Override
+        public void remove(String name) {
+        }
+
+        @Override
+        public void markCorrupt(String name) {
         }
     }
 

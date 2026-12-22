@@ -102,29 +102,39 @@ public interface LargeSegmentProducerStorage {
 
     boolean canAdmit(String name, long k);
 
-    /** Captures the current storage slot and generation for a conditional commit. */
-    CommitToken commitToken(String name);
+    /** Captures a conditional token, or returns null when a legacy implementation does not support tokens. */
+    default CommitToken commitToken(String name) {
+        return null;
+    }
 
-    /** Checks capacity only if the captured storage generation is still current. */
-    boolean canAdmit(CommitToken token, String name, long k);
+    /** Checks capacity with a token, delegating to legacy semantics by default. */
+    default boolean canAdmit(CommitToken token, String name, long k) {
+        return canAdmit(name, k);
+    }
 
     ApplyResult applySnapshot(String name, long expectedStartCn, long targetCn, long k, InputStream decompressingStream);
 
-    /** Applies a snapshot only if the captured storage generation is still current. */
-    ApplyResult applySnapshot(CommitToken token, String name, long expectedStartCn, long targetCn, long k,
-                              InputStream decompressingStream);
+    /** Applies a snapshot with a token, delegating to legacy semantics by default. */
+    default ApplyResult applySnapshot(CommitToken token, String name, long expectedStartCn, long targetCn, long k,
+                                      InputStream decompressingStream) {
+        return applySnapshot(name, expectedStartCn, targetCn, k, decompressingStream);
+    }
 
     /** The implementation closes every hop stream before returning, on success and failure. */
     ApplyResult applyDeltaChain(String name, long expectedStartCn, long targetCn, List<DeltaHop> orderedHops);
 
-    /** Applies a delta chain conditionally and closes every hop stream before returning. */
-    ApplyResult applyDeltaChain(CommitToken token, String name, long expectedStartCn, long targetCn,
-                                List<DeltaHop> orderedHops);
+    /** Applies a delta chain with a token, delegating to legacy semantics by default. */
+    default ApplyResult applyDeltaChain(CommitToken token, String name, long expectedStartCn, long targetCn,
+                                        List<DeltaHop> orderedHops) {
+        return applyDeltaChain(name, expectedStartCn, targetCn, orderedHops);
+    }
 
     ApplyResult setEmpty(String name, long expectedStartCn, long cn);
 
-    /** Sets the empty state only if the captured storage generation is still current. */
-    ApplyResult setEmpty(CommitToken token, String name, long expectedStartCn, long cn);
+    /** Sets the empty state with a token, delegating to legacy semantics by default. */
+    default ApplyResult setEmpty(CommitToken token, String name, long expectedStartCn, long cn) {
+        return setEmpty(name, expectedStartCn, cn);
+    }
 
     void remove(String name);
 
