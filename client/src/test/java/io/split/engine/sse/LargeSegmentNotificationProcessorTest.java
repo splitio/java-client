@@ -3,6 +3,7 @@ package io.split.engine.sse;
 import io.split.engine.common.Synchronizer;
 import io.split.engine.sse.dtos.IncomingNotification;
 import io.split.engine.sse.dtos.LargeSegmentDefinitionUpdateNotification;
+import io.split.engine.sse.dtos.SegmentQueueDto;
 import io.split.engine.sse.workers.FeatureFlagsWorker;
 import io.split.engine.sse.workers.Worker;
 import org.junit.Before;
@@ -14,7 +15,7 @@ import java.util.Arrays;
 /** Tests for {@link NotificationProcessorImp} large-segment updates. */
 public class LargeSegmentNotificationProcessorTest {
     private FeatureFlagsWorker _featureFlagsWorker;
-    private Worker _segmentWorker;
+    private Worker<SegmentQueueDto> _segmentWorker;
     private PushStatusTracker _pushStatusTracker;
     private Synchronizer _synchronizer;
     private NotificationProcessorImp _processor;

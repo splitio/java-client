@@ -3,9 +3,15 @@ package io.split.engine.sse;
 import com.google.gson.JsonObject;
 import io.split.auth.AuthError;
 import io.split.auth.TokenSource;
+import io.split.client.RequestDecorator;
 import io.split.client.utils.Json;
+import io.split.client.utils.SDKMetadata;
+import io.split.service.SplitHttpClientImpl;
 import io.split.engine.sse.dtos.AuthenticationResponse;
 import org.junit.Assert;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.junit.Test;
 import org.mockito.Mockito;
 
@@ -67,6 +73,34 @@ public class V3AuthApiClientTest {
         AuthenticationResponse response = new V3AuthApiClient(fetcher).Authenticate();
         Assert.assertFalse(response.isPushEnabled());
         Assert.assertTrue(response.isRetry());
+    }
+
+    /** Verifies a missing fetcher remains retryable instead of throwing. */
+    @Test
+    public void nullFetcherIsRetryable() {
+        AuthenticationResponse response = new V3AuthApiClient(null).Authenticate();
+        Assert.assertFalse(response.isPushEnabled());
+        Assert.assertTrue(response.isRetry());
+    }
+
+    /** Verifies an invalid HTTP 200 payload retries through the real fetcher and adapter. */
+    @Test
+    public void invalidHttp200ResponseRetriesThroughRealFetcher() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+            try (SplitHttpClientImpl httpClient = SplitHttpClientImpl.create(
+                    HttpClients.custom().disableAutomaticRetries().build(), new RequestDecorator(null),
+                    "sdk-key", new SDKMetadata("java-test", "ip", "machine"))) {
+                V3AuthApiClient client = new V3AuthApiClient(
+                        new io.split.auth.V3AuthTokenFetcher(httpClient, server.url("/auth").toString()));
+                AuthenticationResponse response = client.Authenticate();
+                Assert.assertFalse(response.isPushEnabled());
+                Assert.assertTrue(response.isRetry());
+            } finally {
+                server.shutdown();
+            }
+        }
     }
 
     private static String jwt() {

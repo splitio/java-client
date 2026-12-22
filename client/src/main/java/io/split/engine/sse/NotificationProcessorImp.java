@@ -44,6 +44,7 @@ public class NotificationProcessorImp implements NotificationProcessor {
         return new NotificationProcessorImp(featureFlagsWorker, segmentWorker, pushStatusTracker);
     }
 
+    /** Builds a processor with optional large-segment push handling. */
     public static NotificationProcessorImp build(FeatureFlagsWorker featureFlagsWorker, Worker<SegmentQueueDto> segmentWorker,
                                                  PushStatusTracker pushStatusTracker, Synchronizer synchronizer) {
         return new NotificationProcessorImp(featureFlagsWorker, segmentWorker, pushStatusTracker, synchronizer);
@@ -72,6 +73,7 @@ public class NotificationProcessorImp implements NotificationProcessor {
         _segmentWorker.addToQueue(new SegmentQueueDto(segmentName, changeNumber));
     }
 
+    /** Validates and schedules each V2 entry, or coalesces malformed input into fallback. */
     @Override
     public void processLargeSegmentDefinitionUpdate(LargeSegmentDefinitionUpdateNotification notification) {
         if (_synchronizer == null) {

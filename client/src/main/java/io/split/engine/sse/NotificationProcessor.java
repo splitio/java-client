@@ -10,6 +10,7 @@ public interface NotificationProcessor {
     void processUpdates(IncomingNotification notification);
     void processSplitKill(SplitKillNotification splitKillNotification);
     void processSegmentUpdate(long changeNumber, String segmentName);
-    void processLargeSegmentDefinitionUpdate(LargeSegmentDefinitionUpdateNotification notification);
+    /** Processes a V2 large-segment update; legacy implementations ignore it. */
+    default void processLargeSegmentDefinitionUpdate(LargeSegmentDefinitionUpdateNotification notification) { }
     void processStatus(StatusNotification statusNotification);
 }

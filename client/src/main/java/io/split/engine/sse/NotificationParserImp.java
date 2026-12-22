@@ -30,7 +30,7 @@ public class NotificationParserImp implements NotificationParser {
             }
             return parseNotification(genericNotificationData);
         } catch (Exception ex) {
-            if (payload.contains(IncomingNotification.Type.LS_DEFINITION_UPDATE_V2.name())) {
+            if (payload != null && payload.contains(IncomingNotification.Type.LS_DEFINITION_UPDATE_V2.name())) {
                 return LargeSegmentDefinitionUpdateNotification.invalid();
             }
             throw new EventParsingException("Error parsing event.", ex, payload);

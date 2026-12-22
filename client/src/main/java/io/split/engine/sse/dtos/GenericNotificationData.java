@@ -2,6 +2,8 @@ package io.split.engine.sse.dtos;
 
 import com.google.gson.annotations.SerializedName;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 public class GenericNotificationData {
@@ -45,7 +47,7 @@ public class GenericNotificationData {
         this.previousChangeNumber = previousChangeNumber;
         this.featureFlagDefinition = data;
         this.compressType = compressType;
-        this.largeSegments = largeSegments;
+        this.largeSegments = largeSegments == null ? null : new ArrayList<>(largeSegments);
     }
 
     public long getChangeNumber() {
@@ -89,8 +91,9 @@ public class GenericNotificationData {
         return compressType;
     }
 
+    /** Returns large-segment entries without exposing mutable internal state. */
     public List<LargeSegmentDefinitionUpdateNotification.Entry> getLargeSegments() {
-        return largeSegments;
+        return largeSegments == null ? null : Collections.unmodifiableList(new ArrayList<>(largeSegments));
     }
 
     public void setChannel(String channel) {
@@ -173,6 +176,7 @@ public class GenericNotificationData {
             return this;
         }
 
+        /** Sets large-segment entries for a V2 notification. */
         public Builder largeSegments(List<LargeSegmentDefinitionUpdateNotification.Entry> entries) {
             this.largeSegments = entries;
             return this;

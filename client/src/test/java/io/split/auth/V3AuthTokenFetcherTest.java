@@ -80,7 +80,7 @@ public class V3AuthTokenFetcherTest {
                 server.enqueue(new MockResponse().setResponseCode(503));
                 assertAuthError(fetcher, "http_503", true);
                 server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
-                assertAuthError(fetcher, "invalid_response", false);
+                assertAuthError(fetcher, "invalid_response", true);
                 Mockito.verify(telemetry, Mockito.times(1)).recordAuthRejections();
                 Mockito.verify(telemetry, Mockito.never()).recordSuccessfulSync(
                         Mockito.eq(LastSynchronizationRecordsEnum.TOKEN), Mockito.anyLong());

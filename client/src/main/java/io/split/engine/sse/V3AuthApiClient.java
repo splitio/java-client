@@ -8,7 +8,6 @@ import io.split.engine.sse.dtos.RawAuthResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.Objects;
 
 /** Adapts the large-segment V3 token flow to the streaming auth contract. */
 public final class V3AuthApiClient implements AuthApiClient {
@@ -16,12 +15,17 @@ public final class V3AuthApiClient implements AuthApiClient {
 
     private final TokenSource.Fetcher _fetcher;
 
+    /** Creates an adapter, retaining retry behavior even for a missing fetcher. */
     public V3AuthApiClient(TokenSource.Fetcher fetcher) {
-        _fetcher = Objects.requireNonNull(fetcher);
+        _fetcher = fetcher;
     }
 
     @Override
     public AuthenticationResponse Authenticate() {
+        if (_fetcher == null) {
+            LOG.warn("V3 streaming auth fetcher is missing; retrying");
+            return new AuthenticationResponse(false, true);
+        }
         try {
             TokenSource.TokenResponse response = _fetcher.fetch();
             if (response.jwt() == null || response.jwt().isEmpty()) {

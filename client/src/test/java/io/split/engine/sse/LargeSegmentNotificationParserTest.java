@@ -2,8 +2,12 @@ package io.split.engine.sse;
 
 import io.split.engine.sse.dtos.IncomingNotification;
 import io.split.engine.sse.dtos.LargeSegmentDefinitionUpdateNotification;
+import io.split.engine.sse.exceptions.EventParsingException;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /** Tests for {@link NotificationParserImp} large-segment notifications. */
 public class LargeSegmentNotificationParserTest {
@@ -45,6 +49,24 @@ public class LargeSegmentNotificationParserTest {
         LargeSegmentDefinitionUpdateNotification notification = parse(
                 "{\"type\":\"LS_DEFINITION_UPDATE\",\"cn\":10}");
         Assert.assertEquals(IncomingNotification.Type.LS_DEFINITION_UPDATE, notification.getType());
+    }
+
+    /** Verifies null input fails with the declared checked exception, not NPE. */
+    @Test(expected = EventParsingException.class)
+    public void nullPayloadThrowsCheckedParsingException() throws Exception {
+        _parser.parseMessage(null);
+    }
+
+    /** Verifies notification entries cannot be mutated through either reference. */
+    @Test(expected = UnsupportedOperationException.class)
+    public void entriesAreDefensivelyCopiedAndImmutable() {
+        List<LargeSegmentDefinitionUpdateNotification.Entry> entries = new ArrayList<>();
+        entries.add(new LargeSegmentDefinitionUpdateNotification.Entry("a", 1L, 1L));
+        LargeSegmentDefinitionUpdateNotification notification = new LargeSegmentDefinitionUpdateNotification(
+                IncomingNotification.Type.LS_DEFINITION_UPDATE_V2, "channel", entries);
+        entries.clear();
+        Assert.assertEquals(1, notification.getEntries().size());
+        notification.getEntries().clear();
     }
 
     private LargeSegmentDefinitionUpdateNotification parse(String data) throws Exception {

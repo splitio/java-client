@@ -59,6 +59,20 @@ public class EventSourceClientImp implements EventSourceClient {
         _firstEvent = new AtomicBoolean();
     }
 
+    /** Builds an event source without large-segment push handling. */
+    public static EventSourceClientImp build(String baseStreamingUrl,
+                                             FeatureFlagsWorker featureFlagsWorker,
+                                             Worker<SegmentQueueDto> segmentWorker,
+                                             PushStatusTracker pushStatusTracker,
+                                             CloseableHttpClient sseHttpClient,
+                                             TelemetryRuntimeProducer telemetryRuntimeProducer,
+                                             ThreadFactory threadFactory,
+                                             RequestDecorator requestDecorator) {
+        return build(null, baseStreamingUrl, featureFlagsWorker, segmentWorker, pushStatusTracker, sseHttpClient,
+                telemetryRuntimeProducer, threadFactory, requestDecorator);
+    }
+
+    /** Builds an event source with optional large-segment push handling. */
     public static EventSourceClientImp build(Synchronizer synchronizer,
                                              String baseStreamingUrl,
                                              FeatureFlagsWorker featureFlagsWorker,
