@@ -18,6 +18,7 @@ import org.junit.Test;
 import org.mockito.Mockito;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
@@ -850,6 +851,15 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers safeCauseTypes. */
+    @Test
+    public void safeCauseTypesExcludeMessages() {
+        String types = LargeSegmentSynchronizer.safeCauseTypes(new IOException("io", new RuntimeException("secret")));
+        Assert.assertEquals("IOException,RuntimeException", types);
+        Assert.assertFalse(types.contains("secret"));
+        Assert.assertEquals("none", LargeSegmentSynchronizer.safeCauseTypes(null));
+    }
+
     /** Covers terminalFailureLogsOmitExceptionCauses. */
     @Test
     public void terminalFailureLogsOmitExceptionCauses() throws Exception {
@@ -869,6 +879,7 @@ public class LargeSegmentSynchronizerTest {
             Thread.sleep(100);
             String log = output.toString();
             Assert.assertTrue(log.contains("invalid_url"));
+            Assert.assertTrue(log.contains("IllegalArgumentException"));
             Assert.assertFalse(log.contains("secret"));
             Assert.assertFalse(log.contains("example.com"));
         } finally {

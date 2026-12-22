@@ -574,8 +574,8 @@ public final class LargeSegmentSynchronizer {
             if (slot._consecutiveRetries >= MAX_CONSECUTIVE_RETRIES) {
                 slot._pending = null;
                 LOG.error("Large segment {} reached {} consecutive failures; pausing retries until the next trigger; "
-                                + "last operation={}, reason={}, status={}", slot._name, MAX_CONSECUTIVE_RETRIES,
-                        outcome._operation, outcome._reason, outcome._statusCode);
+                                + "last operation={}, reason={}, status={}, causeTypes={}", slot._name, MAX_CONSECUTIVE_RETRIES,
+                        outcome._operation, outcome._reason, outcome._statusCode, safeCauseTypes(outcome._cause));
                 return;
             }
 
@@ -617,8 +617,8 @@ public final class LargeSegmentSynchronizer {
             return;
         }
         slot._lastTerminalDiagnostic = diagnostic;
-        LOG.error("Large segment {} terminal {} failure: reason={}, status={}", slot._name,
-                outcome._operation, outcome._reason, outcome._statusCode);
+        LOG.error("Large segment {} terminal {} failure: reason={}, status={}, causeTypes={}", slot._name,
+                outcome._operation, outcome._reason, outcome._statusCode, safeCauseTypes(outcome._cause));
     }
 
     private void retry(Slot slot) {
@@ -682,6 +682,22 @@ public final class LargeSegmentSynchronizer {
             return next;
         }
         return current;
+    }
+
+    static String safeCauseTypes(Throwable cause) {
+        if (cause == null) {
+            return "none";
+        }
+        StringBuilder types = new StringBuilder();
+        Throwable current = cause;
+        for (int depth = 0; current != null && depth < 3; depth++) {
+            if (types.length() > 0) {
+                types.append(',');
+            }
+            types.append(current.getClass().getSimpleName());
+            current = current.getCause();
+        }
+        return types.toString();
     }
 
     static long boundedRetryDelay(long retryAfterMs, long backoffDelayMs) {
