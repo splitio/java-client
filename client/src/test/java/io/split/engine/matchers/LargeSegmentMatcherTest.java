@@ -65,8 +65,22 @@ public class LargeSegmentMatcherTest {
     @Test
     public void unavailableStatesThrowTheirLabels() {
         assertUnavailableWithState(LargeSegmentConsumerStorage.State.NOT_READY, Labels.LS_NOT_READY);
-        assertUnavailableWithState(LargeSegmentConsumerStorage.State.CORRUPT, Labels.LS_NOT_READY);
+        assertUnavailableWithState(LargeSegmentConsumerStorage.State.CORRUPT, Labels.LS_CORRUPT);
         assertUnavailableWithState(LargeSegmentConsumerStorage.State.CAPACITY_EXCEEDED, Labels.LS_CAPACITY_EXCEEDED);
+    }
+
+    @Test
+    public void corruptStateTriggersFullResyncCallback() {
+        LargeSegmentConsumerStorage storage = Mockito.mock(LargeSegmentConsumerStorage.class);
+        Mockito.when(storage.contains(SEGMENT, KEY)).thenReturn(
+                new LargeSegmentConsumerStorage.LookupResult(LargeSegmentConsumerStorage.State.CORRUPT, 1, false));
+        String[] triggered = new String[1];
+        EvaluationContext context = new EvaluationContext(Mockito.mock(Evaluator.class),
+                Mockito.mock(SegmentCacheConsumer.class), Mockito.mock(RuleBasedSegmentCacheConsumer.class),
+                storage, name -> triggered[0] = name);
+
+        assertUnavailable(new LargeSegmentMatcher(SEGMENT), context, Labels.LS_CORRUPT);
+        Assert.assertEquals(SEGMENT, triggered[0]);
     }
 
     @Test

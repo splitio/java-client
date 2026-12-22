@@ -7,6 +7,7 @@ import io.split.client.api.SdkEventMetadata;
 import io.split.client.lifecycle.SdkEventsNotifier;
 import io.split.client.lifecycle.SdkInternalEvent;
 import io.split.client.interceptors.FlagSetsFilter;
+import io.split.client.largesegments.LargeSegmentSynchronizer;
 import io.split.engine.SDKReadinessGates;
 import io.split.engine.experiments.RuleBasedSegmentParser;
 import io.split.engine.experiments.SplitFetcher;
@@ -55,6 +56,7 @@ public class SyncManagerImp implements SyncManager {
     private static final long STARTING_SYNC_ALL_BACKOFF_MAX_WAIT_MS = 10000; // 10 seconds max wait
     private  final SplitAPI _splitAPI;
     private final SdkEventsNotifier _notifier;
+    private final LargeSegmentSynchronizer _largeSegmentSynchronizer;
 
     @VisibleForTesting
     /* package private */ SyncManagerImp(SplitTasks splitTasks,
@@ -82,6 +84,23 @@ public class SyncManagerImp implements SyncManager {
                                          SplitClientConfig config,
                                          SplitAPI splitAPI,
                                          SdkEventsNotifier notifier) {
+        this(splitTasks, streamingEnabledConfig, synchronizer, pushManager, pushMessages, gates, telemetryRuntimeProducer,
+                telemetrySynchronizer, config, splitAPI, notifier, null);
+    }
+
+    /* package private */ SyncManagerImp(SplitTasks splitTasks,
+                                         boolean streamingEnabledConfig,
+                                         Synchronizer synchronizer,
+                                         PushManager pushManager,
+                                         LinkedBlockingQueue<PushManager.Status> pushMessages,
+                                         SDKReadinessGates gates,
+                                         TelemetryRuntimeProducer telemetryRuntimeProducer,
+                                         TelemetrySynchronizer telemetrySynchronizer,
+                                         SplitClientConfig config,
+                                         SplitAPI splitAPI,
+                                         SdkEventsNotifier notifier,
+                                         LargeSegmentSynchronizer largeSegmentSynchronizer) {
+        _largeSegmentSynchronizer = largeSegmentSynchronizer;
         _notifier = checkNotNull(notifier);
         _streamingEnabledConfig = new AtomicBoolean(streamingEnabledConfig);
         _synchronizer = checkNotNull(synchronizer);
@@ -115,6 +134,26 @@ public class SyncManagerImp implements SyncManager {
                                        FlagSetsFilter flagSetsFilter,
                                        RuleBasedSegmentCache ruleBasedSegmentCache,
                                        SdkEventsNotifier notifier) {
+        return build(splitTasks, splitFetcher, splitCacheProducer, splitAPI, segmentCacheProducer, gates,
+                telemetryRuntimeProducer, telemetrySynchronizer, config, splitParser, ruleBasedSegmentParser,
+                flagSetsFilter, ruleBasedSegmentCache, notifier, null);
+    }
+
+    public static SyncManagerImp build(SplitTasks splitTasks,
+                                       SplitFetcher splitFetcher,
+                                       SplitCacheProducer splitCacheProducer,
+                                       SplitAPI splitAPI,
+                                       SegmentCacheProducer segmentCacheProducer,
+                                       SDKReadinessGates gates,
+                                       TelemetryRuntimeProducer telemetryRuntimeProducer,
+                                       TelemetrySynchronizer telemetrySynchronizer,
+                                       SplitClientConfig config,
+                                       SplitParser splitParser,
+                                       RuleBasedSegmentParser ruleBasedSegmentParser,
+                                       FlagSetsFilter flagSetsFilter,
+                                       RuleBasedSegmentCache ruleBasedSegmentCache,
+                                       SdkEventsNotifier notifier,
+                                       LargeSegmentSynchronizer largeSegmentSynchronizer) {
         LinkedBlockingQueue<PushManager.Status> pushMessages = new LinkedBlockingQueue<>();
         Synchronizer synchronizer = new SynchronizerImp(splitTasks,
                                         splitFetcher,
@@ -125,7 +164,8 @@ public class SyncManagerImp implements SyncManager {
                                         config.streamingFetchMaxRetries(),
                                         config.failedAttemptsBeforeLogging(),
                                         config.getSetsFilter(),
-                                        notifier);
+                                        notifier,
+                                        largeSegmentSynchronizer);
 
         PushManager pushManager = PushManagerImp.build(synchronizer,
                                                         config.streamingServiceURL(),
@@ -151,14 +191,16 @@ public class SyncManagerImp implements SyncManager {
                                   telemetrySynchronizer, 
                                   config,
                                   splitAPI,
-                                  notifier);
+                                  notifier,
+                                  largeSegmentSynchronizer);
     }
 
     @Override
     public void start() {
         _initializationtExecutorService.submit(() -> {
             Backoff startBackoff = new Backoff(_startingSyncCallBackoffBaseMs, STARTING_SYNC_ALL_BACKOFF_MAX_WAIT_MS);
-            while(!_synchronizer.syncAll()) {
+            boolean syncSucceeded;
+            while(!(syncSucceeded = _synchronizer.syncAll())) {
                 try{
                     long howLong = startBackoff.interval();
                     Thread.currentThread().sleep(howLong);
@@ -172,6 +214,9 @@ public class SyncManagerImp implements SyncManager {
             }
             if (_log.isDebugEnabled()) {
                 _log.debug("SyncAll Ready");
+            }
+            if (syncSucceeded) {
+                _synchronizer.sweepLargeSegments();
             }
             _gates.sdkInternalReady();
             _notifier.notify(SdkInternalEvent.SDK_READY, SdkEventMetadata.ready(true, null));
@@ -202,6 +247,9 @@ public class SyncManagerImp implements SyncManager {
         _segmentSynchronizationTaskImp.close();
         _log.info("Successful shutdown of segment fetchers");
         _splitSynchronizationTask.close();
+        if (_largeSegmentSynchronizer != null) {
+            _largeSegmentSynchronizer.shutdown();
+        }
         _log.info("Successful shutdown of splits");
         _synchronizer.stopPeriodicDataRecording();
         _splitAPI.close();
@@ -233,7 +281,9 @@ public class SyncManagerImp implements SyncManager {
                 switch (status) {
                     case STREAMING_READY:
                         _synchronizer.stopPeriodicFetching();
-                        _synchronizer.syncAll();
+                        if (_synchronizer.syncAll()) {
+                            _synchronizer.sweepLargeSegments();
+                        }
                         _pushManager.startWorkers();
                         _pushManager.scheduleConnectionReset();
                         _backoff.reset();

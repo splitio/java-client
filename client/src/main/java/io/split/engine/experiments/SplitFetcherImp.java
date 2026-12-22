@@ -45,6 +45,7 @@ public class SplitFetcherImp implements SplitFetcher {
     private final RuleBasedSegmentCacheProducer _ruleBasedSegmentCacheProducer;
     private final RuleBasedSegmentParser _parserRBS;
     private final SdkEventsNotifier _notifier;
+    private final Runnable _definitionsChangedListener;
 
     /**
      * Contains all the traffic types that are currently being used by the splits and also the count
@@ -67,6 +68,15 @@ public class SplitFetcherImp implements SplitFetcher {
                            TelemetryRuntimeProducer telemetryRuntimeProducer, FlagSetsFilter flagSetsFilter,
                            RuleBasedSegmentParser parserRBS, RuleBasedSegmentCacheProducer ruleBasedSegmentCacheProducer,
                            SdkEventsNotifier notifier) {
+        this(splitChangeFetcher, parser, splitCacheProducer, telemetryRuntimeProducer, flagSetsFilter, parserRBS,
+                ruleBasedSegmentCacheProducer, notifier, null);
+    }
+
+    public SplitFetcherImp(SplitChangeFetcher splitChangeFetcher, SplitParser parser, SplitCacheProducer splitCacheProducer,
+                           TelemetryRuntimeProducer telemetryRuntimeProducer, FlagSetsFilter flagSetsFilter,
+                           RuleBasedSegmentParser parserRBS, RuleBasedSegmentCacheProducer ruleBasedSegmentCacheProducer,
+                           SdkEventsNotifier notifier, Runnable definitionsChangedListener) {
+        _definitionsChangedListener = definitionsChangedListener;
         _notifier = checkNotNull(notifier);
         _splitChangeFetcher = checkNotNull(splitChangeFetcher);
         _parser = checkNotNull(parser);
@@ -126,7 +136,10 @@ public class SplitFetcherImp implements SplitFetcher {
 
     @Override
     public void run() {
-        this.forceRefresh(new FetchOptions.Builder().cacheControlHeaders(false).build());
+        FetchResult result = this.forceRefresh(new FetchOptions.Builder().cacheControlHeaders(false).build());
+        if (result.isSuccess() && _definitionsChangedListener != null) {
+            _definitionsChangedListener.run();
+        }
     }
 
     private Set<String> runWithoutExceptionHandling(FetchOptions options) throws InterruptedException, UriTooLongException {

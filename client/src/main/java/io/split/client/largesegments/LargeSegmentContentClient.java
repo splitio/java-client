@@ -62,6 +62,9 @@ public final class LargeSegmentContentClient {
     public LargeSegmentContentResult download(LargeSegmentDefinitionV2.File file, BooleanSupplier cancelled) {
         Objects.requireNonNull(file, "file");
         Objects.requireNonNull(cancelled, "cancelled");
+        if (cancelled.getAsBoolean()) {
+            return new LargeSegmentContentResult.Cancelled();
+        }
         final URI target;
         try {
             target = URI.create(file.url);

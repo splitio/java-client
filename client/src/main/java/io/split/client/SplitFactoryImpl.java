@@ -37,8 +37,10 @@ import io.split.client.interceptors.FlagSetsFilterImpl;
 import io.split.client.interceptors.GzipDecoderResponseInterceptor;
 import io.split.client.interceptors.GzipEncoderRequestInterceptor;
 import io.split.client.interceptors.SdkMetadataInterceptorFilter;
+import io.split.client.largesegments.LargeSegmentContentClient;
 import io.split.client.largesegments.LargeSegmentHttpClient;
 import io.split.client.largesegments.LargeSegmentRfdClient;
+import io.split.client.largesegments.LargeSegmentSynchronizer;
 import io.split.client.utils.FileInputStreamProvider;
 import io.split.client.utils.FileTypeEnum;
 import io.split.client.utils.InputStreamProvider;
@@ -72,7 +74,6 @@ import io.split.integrations.IntegrationsConfig;
 import io.split.service.SplitHttpClientImpl;
 import io.split.service.SplitHttpClient;
 
-import io.split.storages.LargeSegmentConsumerStorage;
 import io.split.storages.SegmentCache;
 import io.split.storages.SegmentCacheConsumer;
 import io.split.storages.SegmentCacheProducer;
@@ -135,9 +136,11 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.security.KeyStore;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.ArrayList;
 
 import static io.split.client.utils.SplitExecutorFactory.buildExecutorService;
@@ -188,6 +191,7 @@ public class SplitFactoryImpl implements SplitFactory {
     private final TokenSource _largeSegmentTokenSource;
     private final LargeSegmentHttpClient _largeSegmentHttpClient;
     private final LargeSegmentRfdClient _largeSegmentRfdClient;
+    private final LargeSegmentSynchronizer _largeSegmentSynchronizer;
     private RequestDecorator _requestDecorator;
 
     // Constructor for standalone mode
@@ -236,18 +240,29 @@ public class SplitFactoryImpl implements SplitFactory {
         RuleBasedSegmentCache ruleBasedSegmentCache = new RuleBasedSegmentCacheInMemoryImp();
         FlagSetsFilter flagSetsFilter = new FlagSetsFilterImpl(config.getSetsFilter());
         SplitCache splitCache = new InMemoryCacheImp(flagSetsFilter);
-        LargeSegmentConsumerStorage largeSegmentStorage = null;
+        InMemoryLargeSegmentStorage largeSegmentStorage = null;
         TokenSource largeSegmentTokenSource = null;
         LargeSegmentHttpClient largeSegmentHttpClient = null;
         LargeSegmentRfdClient largeSegmentRfdClient = null;
+        LargeSegmentSynchronizer largeSegmentSynchronizer = null;
         if (largeSegmentsMemory) {
             largeSegmentStorage = new InMemoryLargeSegmentStorage(config.largeSegments().memoryMaxKeys());
             largeSegmentTokenSource = new DefaultTokenSource(
                     new V3AuthTokenFetcher(_splitHttpClient, config.authServiceURL(), _telemetryStorageProducer));
-            largeSegmentTokenSource.onRefresh(_telemetryStorageProducer::recordTokenRefreshes);
             largeSegmentHttpClient = new LargeSegmentHttpClient(buildLargeSegmentsHttpClient(config, sslContext),
                     largeSegmentTokenSource, _requestDecorator);
             largeSegmentRfdClient = new LargeSegmentRfdClient(_rootTarget, largeSegmentHttpClient);
+            largeSegmentSynchronizer = new LargeSegmentSynchronizer(largeSegmentStorage, largeSegmentRfdClient,
+                    new LargeSegmentContentClient(largeSegmentHttpClient), largeSegmentHttpClient,
+                    config.largeSegments().maxConcurrentSyncs(), config.largeSegments().maxConcurrentFetches(),
+                    TimeUnit.SECONDS.toMillis(config.featuresRefreshRate()), config.getThreadFactory());
+        }
+        _largeSegmentSynchronizer = largeSegmentSynchronizer;
+        if (largeSegmentTokenSource != null) {
+            largeSegmentTokenSource.onRefresh(() -> {
+                _telemetryStorageProducer.recordTokenRefreshes();
+                _largeSegmentSynchronizer.onTokenRefresh();
+            });
         }
         _largeSegmentTokenSource = largeSegmentTokenSource;
         _largeSegmentHttpClient = largeSegmentHttpClient;
@@ -270,7 +285,9 @@ public class SplitFactoryImpl implements SplitFactory {
         RuleBasedSegmentParser ruleBasedSegmentParser = new RuleBasedSegmentParser();
         // SplitFetcher
         _splitFetcher = buildSplitFetcher(splitCache, splitParser, flagSetsFilter,
-                ruleBasedSegmentParser, ruleBasedSegmentCache, config.isSdkEndpointOverridden(), notifier);
+                ruleBasedSegmentParser, ruleBasedSegmentCache, config.isSdkEndpointOverridden(), notifier,
+                _largeSegmentSynchronizer == null ? null
+                        : () -> updateLargeSegmentReferences(_largeSegmentSynchronizer, splitCache, ruleBasedSegmentCache));
 
         // SplitSynchronizationTask
         _splitSynchronizationTask = new SplitSynchronizationTask(_splitFetcher,
@@ -300,7 +317,7 @@ public class SplitFactoryImpl implements SplitFactory {
         FallbackTreatmentCalculatorImp fallbackTreatmentCalculatorImp = new FallbackTreatmentCalculatorImp(config.fallbackTreatments());
         // Evaluator
         _evaluator = new EvaluatorImp(splitCache, segmentCache, ruleBasedSegmentCache, fallbackTreatmentCalculatorImp,
-                largeSegmentStorage);
+                largeSegmentStorage, _largeSegmentSynchronizer == null ? null : _largeSegmentSynchronizer::onCorrupt);
 
         // SplitClient
         _client = new SplitClientImpl(this,
@@ -329,7 +346,7 @@ public class SplitFactoryImpl implements SplitFactory {
 
         _syncManager = SyncManagerImp.build(splitTasks, _splitFetcher, splitCache, splitAPI,
                 segmentCache, _gates, _telemetryStorageProducer, _telemetrySynchronizer, config, splitParser,
-                ruleBasedSegmentParser, flagSetsFilter, ruleBasedSegmentCache, notifier);
+                ruleBasedSegmentParser, flagSetsFilter, ruleBasedSegmentCache, notifier, _largeSegmentSynchronizer);
         _syncManager.start();
 
         // DestroyOnShutDown
@@ -357,6 +374,7 @@ public class SplitFactoryImpl implements SplitFactory {
         _largeSegmentTokenSource = null;
         _largeSegmentHttpClient = null;
         _largeSegmentRfdClient = null;
+        _largeSegmentSynchronizer = null;
 
         Metadata metadata = new Metadata(config.ipAddressEnabled(), SplitClientConfig.splitSdkVersion);
         _userStorageWrapper = new UserStorageWrapper(customStorageWrapper);
@@ -465,6 +483,7 @@ public class SplitFactoryImpl implements SplitFactory {
         _largeSegmentTokenSource = null;
         _largeSegmentHttpClient = null;
         _largeSegmentRfdClient = null;
+        _largeSegmentSynchronizer = null;
         _telemetryStorageProducer = new NoopTelemetryStorage();
 
         SegmentCache segmentCache = new SegmentCacheInMemoryImpl();
@@ -786,14 +805,22 @@ public class SplitFactoryImpl implements SplitFactory {
                 notifier);
     }
 
+    private static void updateLargeSegmentReferences(LargeSegmentSynchronizer synchronizer,
+                                                      SplitCacheProducer splitCache,
+                                                      RuleBasedSegmentCacheConsumer ruleBasedSegmentCache) {
+        Set<String> references = new HashSet<>(splitCache.getLargeSegments());
+        references.addAll(ruleBasedSegmentCache.getLargeSegments());
+        synchronizer.onDefinitionsChanged(references);
+    }
+
     private SplitFetcher buildSplitFetcher(SplitCacheProducer splitCacheProducer, SplitParser splitParser,
             FlagSetsFilter flagSetsFilter, RuleBasedSegmentParser ruleBasedSegmentParser,
            RuleBasedSegmentCacheProducer ruleBasedSegmentCache, boolean isRootURIOverriden,
-           SdkEventsNotifier notifier) throws URISyntaxException {
+           SdkEventsNotifier notifier, Runnable definitionsChangedListener) throws URISyntaxException {
         SplitChangeFetcher splitChangeFetcher = HttpSplitChangeFetcher.create(_splitHttpClient, _rootTarget,
                 _telemetryStorageProducer, isRootURIOverriden);
         return new SplitFetcherImp(splitChangeFetcher, splitParser, splitCacheProducer, _telemetryStorageProducer,
-                flagSetsFilter, ruleBasedSegmentParser, ruleBasedSegmentCache, notifier);
+                flagSetsFilter, ruleBasedSegmentParser, ruleBasedSegmentCache, notifier, definitionsChangedListener);
     }
 
     private ImpressionsManagerImpl buildImpressionsManager(SplitClientConfig config,

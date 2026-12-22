@@ -57,6 +57,7 @@ public class FeatureFlagWorkerImpTest {
         Assert.assertEquals(1, updatesFromSSE.getSplits());
         Mockito.verify(synchronizer, Mockito.times(0)).refreshSplits(1684265694505L, 0L);
         Mockito.verify(synchronizer, Mockito.times(1)).forceRefreshSegment(Mockito.anyString());
+        Mockito.verify(synchronizer, Mockito.times(1)).onDefinitionsChanged();
     }
 
     @Test
@@ -78,6 +79,7 @@ public class FeatureFlagWorkerImpTest {
         Assert.assertEquals(0, updatesFromSSE.getSplits());
         Mockito.verify(synchronizer, Mockito.times(1)).refreshSplits(1684265694505L, 0L);
         Mockito.verify(synchronizer, Mockito.times(0)).forceRefreshSegment(Mockito.anyString());
+        Mockito.verify(synchronizer, Mockito.times(0)).onDefinitionsChanged();
     }
 
     @Test

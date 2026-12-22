@@ -12,4 +12,8 @@ public interface Synchronizer {
     void startPeriodicDataRecording();
     void stopPeriodicDataRecording();
     void forceRefreshSegment(String segmentName);
+
+    default void onDefinitionsChanged() { }
+
+    default void sweepLargeSegments() { }
 }

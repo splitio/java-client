@@ -61,6 +61,7 @@ public class SyncManagerTest {
         Thread.sleep(1000);
         Mockito.verify(_synchronizer, Mockito.times(1)).startPeriodicFetching();
         Mockito.verify(_synchronizer, Mockito.times(1)).syncAll();
+        Mockito.verify(_synchronizer, Mockito.times(1)).sweepLargeSegments();
         Mockito.verify(_pushManager, Mockito.times(0)).start();
 
         syncManager.shutdown();

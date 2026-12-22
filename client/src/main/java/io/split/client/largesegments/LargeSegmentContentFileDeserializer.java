@@ -18,6 +18,13 @@ final class LargeSegmentContentFileDeserializer implements JsonDeserializer<Larg
         if (file == null) {
             return null;
         }
-        return new LargeSegmentContentFile(file, json.isJsonObject() && json.getAsJsonObject().has("s"));
+        long sourceChangeNumber = json.isJsonObject() && json.getAsJsonObject().has("sc")
+                ? json.getAsJsonObject().get("sc").getAsLong()
+                : -1;
+        long targetChangeNumber = json.isJsonObject() && json.getAsJsonObject().has("tc")
+                ? json.getAsJsonObject().get("tc").getAsLong()
+                : -1;
+        return new LargeSegmentContentFile(file, json.isJsonObject() && json.getAsJsonObject().has("s"),
+                sourceChangeNumber, targetChangeNumber);
     }
 }

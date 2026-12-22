@@ -1,0 +1,426 @@
+package io.split.client.largesegments;
+
+import io.split.auth.Grant;
+import io.split.auth.TokenSource;
+import io.split.storages.LargeSegmentConsumerStorage;
+import io.split.storages.memory.InMemoryLargeSegmentStorage;
+import okhttp3.mockwebserver.Dispatcher;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.junit.Assert;
+import org.junit.Test;
+import org.mockito.Mockito;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
+
+public class LargeSegmentSynchronizerTest {
+    private static final long TIMEOUT_MS = 5000;
+
+    @Test
+    public void coalescesTenTriggersIntoOneRfdAndOneCommit() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/snapshot", 1))
+                    .setHeadersDelay(200, TimeUnit.MILLISECONDS));
+            fixture.server.enqueue(new MockResponse().setBody("a\n"));
+
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            for (int i = 0; i < 10; i++) {
+                fixture.synchronizer.sweep();
+            }
+
+            await(() -> fixture.storage.contains("seg", "a").state() == LargeSegmentConsumerStorage.State.VALID);
+            Thread.sleep(300);
+            Assert.assertEquals(2, fixture.server.getRequestCount());
+            Assert.assertEquals(1, fixture.storage.changeNumber("seg"));
+        }
+    }
+
+    @Test
+    public void deltaFailureFallsBackToSnapshotAndBrokenChainIsSkipped() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 5, "/snapshot5", 1)));
+            fixture.server.enqueue(new MockResponse().setBody("a\n"));
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.storage.changeNumber("seg") == 5);
+
+            fixture.server.enqueue(new MockResponse().setBody(deltaDefinition(fixture, 6, 5, 6,
+                    "/delta6", "/snapshot6")));
+            fixture.server.enqueue(new MockResponse().setBody("+b\r\n"));
+            fixture.server.enqueue(new MockResponse().setBody("b\n"));
+            fixture.synchronizer.sweep();
+            await(() -> fixture.storage.contains("seg", "b").isMember());
+
+            fixture.server.enqueue(new MockResponse().setBody(deltaDefinition(fixture, 7, 99, 7,
+                    "/unused-delta", "/snapshot7")));
+            fixture.server.enqueue(new MockResponse().setBody("c\n"));
+            fixture.synchronizer.sweep();
+            await(() -> fixture.storage.contains("seg", "c").isMember());
+
+            Set<String> paths = new HashSet<>();
+            for (RecordedRequest request = fixture.server.takeRequest(10, TimeUnit.MILLISECONDS);
+                 request != null; request = fixture.server.takeRequest(10, TimeUnit.MILLISECONDS)) {
+                paths.add(request.getPath());
+            }
+            Assert.assertTrue(paths.contains("/delta6"));
+            Assert.assertTrue(paths.contains("/snapshot6"));
+            Assert.assertTrue(paths.contains("/snapshot7"));
+            Assert.assertFalse(paths.contains("/unused-delta"));
+        }
+    }
+
+    @Test
+    public void emptyDefinitionCommitsEmptyState() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            fixture.server.enqueue(new MockResponse().setBody("{\"v\":2,\"t\":\"LS_EMPTY\",\"cn\":8}"));
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.storage.contains("seg", "a").state() == LargeSegmentConsumerStorage.State.EMPTY);
+            Assert.assertEquals(8, fixture.storage.changeNumber("seg"));
+            Assert.assertEquals(1, fixture.server.getRequestCount());
+        }
+    }
+
+    @Test
+    public void notModifiedCompletesWhileAnotherSegmentDownloads() throws Exception {
+        InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(1));
+        try (Fixture fixture = new Fixture(10000, spy)) {
+            CountDownLatch slowDownload = new CountDownLatch(1);
+            CountDownLatch releaseDownload = new CountDownLatch(1);
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
+                    if (request.getPath().startsWith("/v2/largeSegmentDefinition/a")) {
+                        return new MockResponse().setBody(snapshotDefinition(fixture, 1, "/slow", 1));
+                    }
+                    if (request.getPath().startsWith("/v2/largeSegmentDefinition/b")) {
+                        return new MockResponse().setResponseCode(304);
+                    }
+                    if ("/slow".equals(request.getPath())) {
+                        slowDownload.countDown();
+                        releaseDownload.await(2, TimeUnit.SECONDS);
+                        return new MockResponse().setBody("a\n");
+                    }
+                    return new MockResponse().setResponseCode(404);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("a"));
+            Assert.assertTrue(slowDownload.await(1, TimeUnit.SECONDS));
+
+            fixture.synchronizer.onDefinitionsChanged(new HashSet<>(Arrays.asList("a", "b")));
+            Mockito.verify(spy, Mockito.timeout(1000).atLeast(2)).changeNumber("b");
+            Assert.assertEquals(-1, fixture.storage.changeNumber("a"));
+            releaseDownload.countDown();
+        }
+    }
+
+    @Test
+    public void referencesAddAndRemoveAndFirstEmptyDiffDoesNotEvict() throws Exception {
+        try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(2))) {
+            fixture.storage.applySnapshot("orphan", -1, 1, 1,
+                    new ByteArrayInputStream("keep\n".getBytes(StandardCharsets.UTF_8)));
+            fixture.synchronizer.onDefinitionsChanged(Collections.emptySet());
+            Assert.assertTrue(fixture.storage.contains("orphan", "keep").isMember());
+
+            fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/snapshot", 1)));
+            fixture.server.enqueue(new MockResponse().setBody("a\n"));
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.storage.contains("seg", "a").isMember());
+            fixture.synchronizer.onDefinitionsChanged(Collections.emptySet());
+            Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                    fixture.storage.contains("seg", "a").state());
+
+            fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 2, "/snapshot2", 1)));
+            fixture.server.enqueue(new MockResponse().setBody("b\n"));
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.storage.contains("seg", "b").isMember());
+        }
+    }
+
+    @Test
+    public void pollingStartsImmediatelyStopsAndTokenRefreshSweeps() throws Exception {
+        try (Fixture fixture = new Fixture(60)) {
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    return new MockResponse().setResponseCode(304);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.server.getRequestCount() >= 1);
+            fixture.synchronizer.startPolling();
+            await(() -> fixture.server.getRequestCount() >= 2);
+            fixture.synchronizer.stopPolling();
+            Thread.sleep(100);
+            int stopped = fixture.server.getRequestCount();
+            Thread.sleep(150);
+            Assert.assertEquals(stopped, fixture.server.getRequestCount());
+            fixture.synchronizer.onTokenRefresh();
+            Thread.sleep(100);
+            Assert.assertEquals(stopped, fixture.server.getRequestCount());
+        }
+    }
+
+    @Test
+    public void tokenRefreshSweepsWhilePolling() throws Exception {
+        InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(1));
+        try (Fixture fixture = new Fixture(10000, spy)) {
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    return new MockResponse().setResponseCode(304);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.server.getRequestCount() == 1);
+            fixture.synchronizer.startPolling();
+            await(() -> fixture.server.getRequestCount() == 2);
+            Mockito.verify(spy, Mockito.timeout(1000).atLeast(4)).changeNumber("seg");
+            fixture.synchronizer.onTokenRefresh();
+            await(() -> fixture.server.getRequestCount() == 3);
+        }
+    }
+
+    @Test
+    public void rfdNotFoundRetriesAtPollingCadenceWithoutStateChange() throws Exception {
+        try (Fixture fixture = new Fixture(50)) {
+            List<Long> requestTimes = Collections.synchronizedList(new ArrayList<>());
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    requestTimes.add(System.nanoTime());
+                    return new MockResponse().setResponseCode(404);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> requestTimes.size() >= 3);
+            Assert.assertTrue(TimeUnit.NANOSECONDS.toMillis(requestTimes.get(1) - requestTimes.get(0)) >= 30);
+            Assert.assertTrue(TimeUnit.NANOSECONDS.toMillis(requestTimes.get(2) - requestTimes.get(1)) >= 30);
+            Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                    fixture.storage.contains("seg", "a").state());
+        }
+    }
+
+    @Test
+    public void retryableFailureBackoffRecovers() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            List<Long> requestTimes = Collections.synchronizedList(new ArrayList<>());
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    if (request.getPath().startsWith("/v2/")) {
+                        requestTimes.add(System.nanoTime());
+                        if (requestTimes.size() <= 2) {
+                            return new MockResponse().setResponseCode(500);
+                        }
+                        return new MockResponse().setBody(snapshotDefinition(fixture, 1, "/snapshot", 1));
+                    }
+                    return new MockResponse().setBody("a\n");
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.storage.contains("seg", "a").isMember());
+            long firstGap = TimeUnit.NANOSECONDS.toMillis(requestTimes.get(1) - requestTimes.get(0));
+            long secondGap = TimeUnit.NANOSECONDS.toMillis(requestTimes.get(2) - requestTimes.get(1));
+            Assert.assertTrue("First retry gap: " + firstGap, firstGap >= 400 && firstGap <= 1500);
+            Assert.assertTrue("Second retry gap: " + secondGap, secondGap >= 900 && secondGap <= 2500);
+            Assert.assertEquals(4, fixture.server.getRequestCount());
+        }
+    }
+
+    @Test
+    public void delayedPollDoesNotRestoreRemovedReference() throws Exception {
+        try (Fixture fixture = new Fixture(1000)) {
+            AtomicInteger aRequests = new AtomicInteger();
+            AtomicInteger bRequests = new AtomicInteger();
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    if (request.getPath().startsWith("/v2/largeSegmentDefinition/a")) {
+                        aRequests.incrementAndGet();
+                    } else if (request.getPath().startsWith("/v2/largeSegmentDefinition/b")) {
+                        bRequests.incrementAndGet();
+                    }
+                    return new MockResponse().setBody("{\"v\":2,\"t\":\"LS_EMPTY\",\"cn\":1}");
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(new HashSet<>(Arrays.asList("a", "b")));
+            await(() -> aRequests.get() == 1 && bRequests.get() == 1
+                    && fixture.storage.changeNumber("a") == 1 && fixture.storage.changeNumber("b") == 1);
+            fixture.synchronizer.startPolling();
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("a"));
+            Thread.sleep(700);
+            Assert.assertTrue(aRequests.get() >= 2);
+            Assert.assertEquals(1, bRequests.get());
+        }
+    }
+
+    @Test
+    public void cancelledQueuedRfdDoesNotIssueRequest() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            CountDownLatch started = new CountDownLatch(2);
+            CountDownLatch release = new CountDownLatch(1);
+            AtomicInteger cRequests = new AtomicInteger();
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
+                    if (request.getPath().startsWith("/v2/largeSegmentDefinition/c")) {
+                        cRequests.incrementAndGet();
+                        return new MockResponse().setResponseCode(304);
+                    }
+                    started.countDown();
+                    release.await(2, TimeUnit.SECONDS);
+                    return new MockResponse().setResponseCode(304);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(new HashSet<>(Arrays.asList("a", "b", "c")));
+            Assert.assertTrue(started.await(1, TimeUnit.SECONDS));
+            fixture.synchronizer.onDefinitionsChanged(new HashSet<>(Arrays.asList("a", "b")));
+            release.countDown();
+            Thread.sleep(300);
+            Assert.assertEquals(0, cRequests.get());
+        }
+    }
+
+    @Test
+    public void shutdownDuringDownloadDoesNotThrowOrScheduleMoreWork() throws Exception {
+        Fixture fixture = new Fixture(10000);
+        try {
+            CountDownLatch contentStarted = new CountDownLatch(1);
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
+                    if (request.getPath().startsWith("/v2/largeSegmentDefinition/")) {
+                        return new MockResponse().setBody(snapshotDefinition(fixture, 1, "/slow", 1));
+                    }
+                    contentStarted.countDown();
+                    Thread.sleep(1000);
+                    return new MockResponse().setBody("a\n");
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            Assert.assertTrue(contentStarted.await(1, TimeUnit.SECONDS));
+            fixture.synchronizer.shutdown();
+            int requests = fixture.server.getRequestCount();
+            Thread.sleep(200);
+            Assert.assertEquals(requests, fixture.server.getRequestCount());
+            Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                    fixture.storage.contains("seg", "a").state());
+        } finally {
+            fixture.close();
+        }
+    }
+
+    @Test
+    public void retryAfterIsHonoredBeforeRecovery() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            AtomicLong firstRequest = new AtomicLong();
+            AtomicLong secondRequest = new AtomicLong();
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    if (firstRequest.compareAndSet(0, System.nanoTime())) {
+                        return new MockResponse().setResponseCode(429).addHeader("Retry-After", "1");
+                    }
+                    secondRequest.set(System.nanoTime());
+                    return new MockResponse().setResponseCode(304);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> secondRequest.get() != 0);
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(secondRequest.get() - firstRequest.get());
+            Assert.assertTrue("Retry-After was not honored: " + elapsedMs, elapsedMs >= 900);
+        }
+    }
+
+    @Test
+    public void contentNotFoundRefetchesDefinitionOnce() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/missing", 1)));
+            fixture.server.enqueue(new MockResponse().setResponseCode(404));
+            fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/found", 1)));
+            fixture.server.enqueue(new MockResponse().setBody("a\n"));
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.storage.contains("seg", "a").isMember());
+            Assert.assertEquals(4, fixture.server.getRequestCount());
+        }
+    }
+
+    @Test
+    public void capacityAdmissionFailureDoesNotDownloadOrRetryImmediately() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/unused", 2)));
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.storage.contains("seg", "a").state()
+                    == LargeSegmentConsumerStorage.State.CAPACITY_EXCEEDED);
+            Thread.sleep(200);
+            Assert.assertEquals(1, fixture.server.getRequestCount());
+        }
+    }
+
+    private static void await(BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS);
+        while (!condition.getAsBoolean()) {
+            if (System.nanoTime() >= deadline) {
+                Assert.fail("Condition was not met within " + TIMEOUT_MS + "ms");
+            }
+            Thread.sleep(10);
+        }
+    }
+
+    private static String snapshotDefinition(Fixture fixture, long cn, String path, int keys) {
+        return "{\"v\":2,\"t\":\"LS_NEW_DEFINITION\",\"cn\":" + cn
+                + ",\"sn\":{\"u\":\"" + fixture.server.url(path) + "\",\"f\":0,\"c\":0,\"k\":" + keys + "},\"dl\":[]}";
+    }
+
+    private static String deltaDefinition(Fixture fixture, long cn, long sc, long tc,
+                                          String deltaPath, String snapshotPath) {
+        return "{\"v\":2,\"t\":\"LS_NEW_DEFINITION\",\"cn\":" + cn
+                + ",\"sn\":{\"u\":\"" + fixture.server.url(snapshotPath) + "\",\"f\":0,\"c\":0,\"k\":1}"
+                + ",\"dl\":[{\"u\":\"" + fixture.server.url(deltaPath)
+                + "\",\"f\":0,\"c\":0,\"k\":1,\"sc\":" + sc + ",\"tc\":" + tc + "}]}";
+    }
+
+    private static final class Fixture implements AutoCloseable {
+        final MockWebServer server = new MockWebServer();
+        final LargeSegmentHttpClient httpClient;
+        final InMemoryLargeSegmentStorage storage;
+        final LargeSegmentSynchronizer synchronizer;
+
+        Fixture(long pollingIntervalMs) throws Exception {
+            this(pollingIntervalMs, new InMemoryLargeSegmentStorage(1));
+        }
+
+        Fixture(long pollingIntervalMs, InMemoryLargeSegmentStorage storage) throws Exception {
+            this.storage = storage;
+            server.start();
+            TokenSource tokens = Mockito.mock(TokenSource.class);
+            Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null));
+            httpClient = new LargeSegmentHttpClient(HttpClients.custom()
+                    .disableAutomaticRetries().disableContentCompression().disableRedirectHandling().build(), tokens);
+            synchronizer = new LargeSegmentSynchronizer(storage,
+                    new LargeSegmentRfdClient(server.url("/").uri(), httpClient),
+                    new LargeSegmentContentClient(httpClient), httpClient, 1, 2,
+                    pollingIntervalMs, Executors.defaultThreadFactory(), upperBound -> Math.max(1, upperBound / 2));
+        }
+
+        @Override
+        public void close() throws Exception {
+            synchronizer.shutdown();
+            server.shutdown();
+        }
+    }
+}

@@ -213,7 +213,7 @@ public class LargeSegmentContentClientTest {
             server.start();
             server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(content)));
             LargeSegmentDefinitionV2.File file = new LargeSegmentContentFile(
-                    file(server.url("/content").uri(), content, 0, null), false);
+                    file(server.url("/content").uri(), content, 0, null), false, -1, -1);
 
             LargeSegmentContentResult.Success result =
                     (LargeSegmentContentResult.Success) client(server, apache).download(file);
@@ -231,7 +231,7 @@ public class LargeSegmentContentClientTest {
             server.start();
             server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(content)));
             LargeSegmentDefinitionV2.File file = new LargeSegmentContentFile(
-                    file(server.url("/content").uri(), content, 0, null), true);
+                    file(server.url("/content").uri(), content, 0, null), true, -1, -1);
             file.size = 0;
 
             LargeSegmentContentResult.Failure result =
@@ -251,7 +251,7 @@ public class LargeSegmentContentClientTest {
             LargeSegmentContentClient client = new LargeSegmentContentClient(
                     new LargeSegmentHttpClient(apache, tokens()), Clock.systemUTC(), 2);
             LargeSegmentDefinitionV2.File file = new LargeSegmentContentFile(
-                    file(server.url("/content").uri(), content, 0, null), false);
+                    file(server.url("/content").uri(), content, 0, null), false, -1, -1);
 
             LargeSegmentContentResult.CapacityExceeded result =
                     (LargeSegmentContentResult.CapacityExceeded) client.download(file);
@@ -423,6 +423,20 @@ public class LargeSegmentContentClientTest {
     }
 
     @Test
+    public void cancellationBeforeRequestDoesNotCallHttp() throws Exception {
+        byte[] content = bytes("content");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            LargeSegmentContentResult result = client(server, apache).download(
+                    file(server.url("/content").uri(), content, 0, hash(content)), () -> true);
+
+            Assert.assertTrue(result instanceof LargeSegmentContentResult.Cancelled);
+            Assert.assertEquals(0, server.getRequestCount());
+            server.shutdown();
+        }
+    }
+
+    @Test
     public void cancellationBetweenChunksDiscardsPartialContent() throws Exception {
         byte[] content = bytes("chunked-content");
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
@@ -433,10 +447,10 @@ public class LargeSegmentContentClientTest {
             AtomicInteger checks = new AtomicInteger();
             LargeSegmentContentResult result = client(server, apache).download(
                     file(server.url("/content").uri(), content, 0, hash(content)),
-                    () -> checks.incrementAndGet() > 1);
+                    () -> checks.incrementAndGet() > 2);
 
             Assert.assertTrue(result instanceof LargeSegmentContentResult.Cancelled);
-            Assert.assertEquals(2, checks.get());
+            Assert.assertEquals(3, checks.get());
             server.shutdown();
         }
     }

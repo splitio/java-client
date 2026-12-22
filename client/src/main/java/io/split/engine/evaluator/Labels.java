@@ -12,4 +12,5 @@ public class Labels {
     public static final String LS_NOT_READY = "ls_not_ready";
     public static final String LS_ENGINE_MISSING = "ls_engine_missing";
     public static final String LS_CAPACITY_EXCEEDED = "ls_capacity_exceeded";
+    public static final String LS_CORRUPT = "ls_corrupt";
 }

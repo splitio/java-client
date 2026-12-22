@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
@@ -43,10 +44,19 @@ public class EvaluatorImp implements Evaluator {
                         RuleBasedSegmentCacheConsumer ruleBasedSegmentCacheConsumer,
                         FallbackTreatmentCalculator fallbackTreatmentCalculator,
                         LargeSegmentConsumerStorage largeSegmentStorage) {
+        this(splitCacheConsumer, segmentCache, ruleBasedSegmentCacheConsumer, fallbackTreatmentCalculator,
+                largeSegmentStorage, null);
+    }
+
+    public EvaluatorImp(SplitCacheConsumer splitCacheConsumer, SegmentCacheConsumer segmentCache,
+                        RuleBasedSegmentCacheConsumer ruleBasedSegmentCacheConsumer,
+                        FallbackTreatmentCalculator fallbackTreatmentCalculator,
+                        LargeSegmentConsumerStorage largeSegmentStorage,
+                        Consumer<String> largeSegmentCorruptionHandler) {
         _splitCacheConsumer = checkNotNull(splitCacheConsumer);
         _segmentCacheConsumer = checkNotNull(segmentCache);
         _evaluationContext = new EvaluationContext(this, _segmentCacheConsumer, ruleBasedSegmentCacheConsumer,
-                largeSegmentStorage);
+                largeSegmentStorage, largeSegmentCorruptionHandler);
         _fallbackTreatmentCalculator = fallbackTreatmentCalculator;
     }
 

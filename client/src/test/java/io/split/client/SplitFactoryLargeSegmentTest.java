@@ -40,6 +40,7 @@ public class SplitFactoryLargeSegmentTest {
             Assert.assertNotNull(field(factory, "_largeSegmentTokenSource"));
             Assert.assertNotNull(field(factory, "_largeSegmentHttpClient"));
             Assert.assertNotNull(field(factory, "_largeSegmentRfdClient"));
+            Assert.assertNotNull(field(factory, "_largeSegmentSynchronizer"));
         } finally {
             factory.destroy();
         }
@@ -132,6 +133,7 @@ public class SplitFactoryLargeSegmentTest {
             Assert.assertNull(field(factory, "_largeSegmentTokenSource"));
             Assert.assertNull(field(factory, "_largeSegmentHttpClient"));
             Assert.assertNull(field(factory, "_largeSegmentRfdClient"));
+            Assert.assertNull(field(factory, "_largeSegmentSynchronizer"));
             try {
                 new LargeSegmentMatcher("vip").match("key", null, null, evaluationContext);
                 Assert.fail("expected LargeSegmentNotReadyException");

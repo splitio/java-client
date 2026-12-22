@@ -4,6 +4,8 @@ import io.split.storages.LargeSegmentConsumerStorage;
 import io.split.storages.RuleBasedSegmentCacheConsumer;
 import io.split.storages.SegmentCacheConsumer;
 
+import java.util.function.Consumer;
+
 import static com.google.common.base.Preconditions.checkNotNull;
 
 public class EvaluationContext {
@@ -11,6 +13,7 @@ public class EvaluationContext {
     private final SegmentCacheConsumer _segmentCacheConsumer;
     private final RuleBasedSegmentCacheConsumer _ruleBasedSegmentCacheConsumer;
     private final LargeSegmentConsumerStorage _largeSegmentStorage;
+    private final Consumer<String> _largeSegmentCorruptionHandler;
 
     public EvaluationContext(Evaluator evaluator, SegmentCacheConsumer segmentCacheConsumer,
                              RuleBasedSegmentCacheConsumer ruleBasedSegmentCacheConsumer) {
@@ -20,10 +23,18 @@ public class EvaluationContext {
     public EvaluationContext(Evaluator evaluator, SegmentCacheConsumer segmentCacheConsumer,
                              RuleBasedSegmentCacheConsumer ruleBasedSegmentCacheConsumer,
                              LargeSegmentConsumerStorage largeSegmentStorage) {
+        this(evaluator, segmentCacheConsumer, ruleBasedSegmentCacheConsumer, largeSegmentStorage, null);
+    }
+
+    public EvaluationContext(Evaluator evaluator, SegmentCacheConsumer segmentCacheConsumer,
+                             RuleBasedSegmentCacheConsumer ruleBasedSegmentCacheConsumer,
+                             LargeSegmentConsumerStorage largeSegmentStorage,
+                             Consumer<String> largeSegmentCorruptionHandler) {
         _evaluator = checkNotNull(evaluator);
         _segmentCacheConsumer = checkNotNull(segmentCacheConsumer);
         _ruleBasedSegmentCacheConsumer = checkNotNull(ruleBasedSegmentCacheConsumer);
         _largeSegmentStorage = largeSegmentStorage;
+        _largeSegmentCorruptionHandler = largeSegmentCorruptionHandler;
     }
 
     public Evaluator getEvaluator() {
@@ -40,5 +51,9 @@ public class EvaluationContext {
 
     public LargeSegmentConsumerStorage getLargeSegmentStorage() {
         return _largeSegmentStorage;
+    }
+
+    public Consumer<String> getLargeSegmentCorruptionHandler() {
+        return _largeSegmentCorruptionHandler;
     }
 }

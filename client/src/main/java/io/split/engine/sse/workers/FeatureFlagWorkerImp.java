@@ -90,8 +90,11 @@ public class FeatureFlagWorkerImp extends Worker<IncomingNotification> implement
             success = addOrUpdateRuleBasedSegment(ruleBasedSegmentChangeNotification);
             changeNumberRBS = ruleBasedSegmentChangeNotification.getChangeNumber();
         }
-        if (!success)
+        if (!success) {
             _synchronizer.refreshSplits(changeNumber, changeNumberRBS);
+        } else {
+            _synchronizer.onDefinitionsChanged();
+        }
     }
 
     private boolean addOrUpdateRuleBasedSegment(CommonChangeNotification ruleBasedSegmentChangeNotification) {

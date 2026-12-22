@@ -7,12 +7,14 @@ import io.split.client.lifecycle.SdkEventsNotifier;
 import io.split.client.lifecycle.SdkInternalEvent;
 import io.split.client.impressions.ImpressionsManager;
 import io.split.client.impressions.UniqueKeysTracker;
+import io.split.client.largesegments.LargeSegmentSynchronizer;
 import io.split.engine.experiments.FetchResult;
 import io.split.engine.experiments.SplitFetcher;
 import io.split.engine.experiments.SplitSynchronizationTask;
 import io.split.engine.segments.SegmentFetcher;
 import io.split.engine.segments.SegmentSynchronizationTask;
 import io.split.engine.sse.dtos.SplitKillNotification;
+import io.split.storages.RuleBasedSegmentCacheConsumer;
 import io.split.storages.RuleBasedSegmentCacheProducer;
 import io.split.storages.SegmentCacheProducer;
 import io.split.storages.SplitCacheProducer;
@@ -22,6 +24,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -51,6 +54,7 @@ public class SynchronizerImp implements Synchronizer {
     private final int _failedAttemptsBeforeLogging;
     private final String _sets;
     private final SdkEventsNotifier _notifier;
+    private final LargeSegmentSynchronizer _largeSegmentSynchronizer;
 
     public SynchronizerImp(SplitTasks splitTasks,
                            SplitFetcher splitFetcher,
@@ -62,7 +66,8 @@ public class SynchronizerImp implements Synchronizer {
                            int failedAttemptsBeforeLogging,
                            HashSet<String> sets) {
         this(splitTasks, splitFetcher, splitCacheProducer, segmentCacheProducer, ruleBasedSegmentCacheProducer,
-                onDemandFetchRetryDelayMs, onDemandFetchMaxRetries, failedAttemptsBeforeLogging, sets, SdkEventsNotifier.NOOP);
+                onDemandFetchRetryDelayMs, onDemandFetchMaxRetries, failedAttemptsBeforeLogging, sets, SdkEventsNotifier.NOOP,
+                null);
     }
 
     public SynchronizerImp(SplitTasks splitTasks,
@@ -75,6 +80,22 @@ public class SynchronizerImp implements Synchronizer {
                            int failedAttemptsBeforeLogging,
                            HashSet<String> sets,
                            SdkEventsNotifier notifier) {
+        this(splitTasks, splitFetcher, splitCacheProducer, segmentCacheProducer, ruleBasedSegmentCacheProducer,
+                onDemandFetchRetryDelayMs, onDemandFetchMaxRetries, failedAttemptsBeforeLogging, sets, notifier, null);
+    }
+
+    public SynchronizerImp(SplitTasks splitTasks,
+                           SplitFetcher splitFetcher,
+                           SplitCacheProducer splitCacheProducer,
+                           SegmentCacheProducer segmentCacheProducer,
+                           RuleBasedSegmentCacheProducer ruleBasedSegmentCacheProducer,
+                           int onDemandFetchRetryDelayMs,
+                           int onDemandFetchMaxRetries,
+                           int failedAttemptsBeforeLogging,
+                           HashSet<String> sets,
+                           SdkEventsNotifier notifier,
+                           LargeSegmentSynchronizer largeSegmentSynchronizer) {
+        _largeSegmentSynchronizer = largeSegmentSynchronizer;
         _notifier = checkNotNull(notifier);
         _splitSynchronizationTask = checkNotNull(splitTasks.getSplitSynchronizationTask());
         _splitFetcher = checkNotNull(splitFetcher);
@@ -95,7 +116,30 @@ public class SynchronizerImp implements Synchronizer {
     @Override
     public boolean syncAll() {
         FetchResult fetchResult = _splitFetcher.forceRefresh(new FetchOptions.Builder().flagSetsFilter(_sets).cacheControlHeaders(true).build());
-        return fetchResult.isSuccess() && _segmentSynchronizationTaskImp.fetchAllSynchronous();
+        boolean success = fetchResult.isSuccess() && _segmentSynchronizationTaskImp.fetchAllSynchronous();
+        if (success) {
+            onDefinitionsChanged();
+        }
+        return success;
+    }
+
+    @Override
+    public void onDefinitionsChanged() {
+        if (_largeSegmentSynchronizer == null) {
+            return;
+        }
+        Set<String> references = new HashSet<>(_splitCacheProducer.getLargeSegments());
+        if (_ruleBasedSegmentCacheProducer instanceof RuleBasedSegmentCacheConsumer) {
+            references.addAll(((RuleBasedSegmentCacheConsumer) _ruleBasedSegmentCacheProducer).getLargeSegments());
+        }
+        _largeSegmentSynchronizer.onDefinitionsChanged(references);
+    }
+
+    @Override
+    public void sweepLargeSegments() {
+        if (_largeSegmentSynchronizer != null) {
+            _largeSegmentSynchronizer.sweep();
+        }
     }
 
     @Override
@@ -103,6 +147,9 @@ public class SynchronizerImp implements Synchronizer {
         _log.debug("Starting Periodic Fetching ...");
         _splitSynchronizationTask.start();
         _segmentSynchronizationTaskImp.start();
+        if (_largeSegmentSynchronizer != null) {
+            _largeSegmentSynchronizer.startPolling();
+        }
     }
 
     @Override
@@ -110,6 +157,9 @@ public class SynchronizerImp implements Synchronizer {
         _log.debug("Stop Periodic Fetching ...");
         _splitSynchronizationTask.stop();
         _segmentSynchronizationTaskImp.stop();
+        if (_largeSegmentSynchronizer != null) {
+            _largeSegmentSynchronizer.stopPolling();
+        }
     }
 
     private static class SyncResult {
@@ -185,6 +235,7 @@ public class SynchronizerImp implements Synchronizer {
 
             regularResult._fetchResult.getSegments().stream()
                     .forEach(segmentName -> forceRefreshSegment(segmentName));
+            onDefinitionsChanged();
             return;
         }
 
@@ -199,6 +250,7 @@ public class SynchronizerImp implements Synchronizer {
             _log.debug(String.format("Refresh completed bypassing the CDN in %s attempts.", withoutCDNAttempts));
             withCDNBypassed._fetchResult.getSegments().stream()
                     .forEach(segmentName -> forceRefreshSegment(segmentName));
+            onDefinitionsChanged();
         } else {
             _log.debug(String.format("No changes fetched after %s attempts with CDN bypassed.", withoutCDNAttempts));
         }

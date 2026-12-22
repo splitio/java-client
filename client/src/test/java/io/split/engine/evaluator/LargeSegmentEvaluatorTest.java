@@ -61,7 +61,7 @@ public class LargeSegmentEvaluatorTest {
     @Test
     public void unavailableStatesReturnControlWithTheirLabelsAndChangeNumber() {
         assertUnavailable(LargeSegmentConsumerStorage.State.NOT_READY, Labels.LS_NOT_READY);
-        assertUnavailable(LargeSegmentConsumerStorage.State.CORRUPT, Labels.LS_NOT_READY);
+        assertUnavailable(LargeSegmentConsumerStorage.State.CORRUPT, Labels.LS_CORRUPT);
         assertUnavailable(LargeSegmentConsumerStorage.State.CAPACITY_EXCEEDED, Labels.LS_CAPACITY_EXCEEDED);
         Mockito.verifyZeroInteractions(_fallbackTreatmentCalculator);
     }

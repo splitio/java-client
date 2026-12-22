@@ -2,6 +2,9 @@ package io.split.engine.experiments;
 
 import io.split.SplitMockServer;
 import io.split.client.*;
+import io.split.client.dtos.ChangeDto;
+import io.split.client.dtos.SplitChange;
+import io.split.client.lifecycle.SdkEventsNotifier;
 import io.split.client.interceptors.FlagSetsFilter;
 import io.split.client.interceptors.FlagSetsFilterImpl;
 import io.split.client.interceptors.GzipDecoderResponseInterceptor;
@@ -215,6 +218,33 @@ public class SplitFetcherImpTest {
         FetchResult fetchResult = splitFetcher.forceRefresh(fetchOptions);
 
         Assert.assertEquals(1, fetchResult.getSegments().size());
+    }
+
+    @Test
+    public void pollingRunNotifiesDefinitionListenerOnlyAfterSuccess() throws Exception {
+        SplitChangeFetcher changeFetcher = Mockito.mock(SplitChangeFetcher.class);
+        SplitChange change = new SplitChange();
+        change.featureFlags = new ChangeDto<>();
+        change.featureFlags.d = Collections.emptyList();
+        change.featureFlags.s = -1;
+        change.featureFlags.t = 1;
+        change.ruleBasedSegments = new ChangeDto<>();
+        change.ruleBasedSegments.d = Collections.emptyList();
+        change.ruleBasedSegments.s = -1;
+        change.ruleBasedSegments.t = -1;
+        Mockito.when(changeFetcher.fetch(Mockito.anyLong(), Mockito.anyLong(), Mockito.any())).thenReturn(change);
+        Runnable listener = Mockito.mock(Runnable.class);
+        FlagSetsFilter flagSetsFilter = new FlagSetsFilterImpl(new HashSet<>());
+        SplitFetcherImp fetcher = new SplitFetcherImp(changeFetcher, new SplitParser(),
+                new InMemoryCacheImp(flagSetsFilter), TELEMETRY_STORAGE_NOOP, flagSetsFilter,
+                new RuleBasedSegmentParser(), new RuleBasedSegmentCacheInMemoryImp(), SdkEventsNotifier.NOOP, listener);
+
+        fetcher.run();
+        Mockito.verify(listener, Mockito.times(1)).run();
+        Mockito.when(changeFetcher.fetch(Mockito.anyLong(), Mockito.anyLong(), Mockito.any()))
+                .thenThrow(new IllegalStateException("failure"));
+        fetcher.run();
+        Mockito.verify(listener, Mockito.times(1)).run();
     }
 
     @Test
