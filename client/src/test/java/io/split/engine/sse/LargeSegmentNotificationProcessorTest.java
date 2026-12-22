@@ -4,6 +4,7 @@ import io.split.engine.common.Synchronizer;
 import io.split.engine.sse.dtos.LargeSegmentDefinitionUpdateNotification;
 import io.split.engine.sse.dtos.SegmentQueueDto;
 import io.split.engine.sse.workers.FeatureFlagsWorker;
+import io.split.engine.sse.workers.SegmentsWorkerImp;
 import io.split.engine.sse.workers.Worker;
 import org.junit.Before;
 import org.junit.Test;
@@ -22,7 +23,7 @@ public class LargeSegmentNotificationProcessorTest {
     @Before
     public void before() {
         _featureFlagsWorker = Mockito.mock(FeatureFlagsWorker.class);
-        _segmentWorker = Mockito.mock(Worker.class);
+        _segmentWorker = Mockito.mock(SegmentsWorkerImp.class);
         _pushStatusTracker = Mockito.mock(PushStatusTracker.class);
         _synchronizer = Mockito.mock(Synchronizer.class);
         _processor = new NotificationProcessorImp(_featureFlagsWorker, _segmentWorker, _pushStatusTracker, _synchronizer);
