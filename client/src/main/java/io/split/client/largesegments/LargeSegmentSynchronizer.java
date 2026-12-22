@@ -368,13 +368,11 @@ public final class LargeSegmentSynchronizer {
             return CompletableFuture.completedFuture(Outcome.retry(null).withDiagnostics("rfd", validationError, null, null));
         }
         if (LargeSegmentDefinitionV2.TYPE_EMPTY.equals(definition.type)) {
-            synchronized (slot._lock) {
-                if (!isRunCurrent(slot, state._generation)) {
-                    return CompletableFuture.completedFuture(Outcome.success());
-                }
-                return CompletableFuture.completedFuture(fromApplyResult(slot,
-                        _storage.setEmpty(slot._name, state._startCn, definition.changeNumber)));
+            if (!isRunCurrent(slot, state._generation)) {
+                return CompletableFuture.completedFuture(Outcome.success());
             }
+            return CompletableFuture.completedFuture(fromApplyResult(slot,
+                    _storage.setEmpty(slot._name, state._startCn, definition.changeNumber)));
         }
         if (!LargeSegmentDefinitionV2.TYPE_NEW_DEFINITION.equals(definition.type)) {
             return CompletableFuture.completedFuture(Outcome.retry(null));
@@ -438,13 +436,10 @@ public final class LargeSegmentSynchronizer {
         if (snapshot == null) {
             return Outcome.retry(null);
         }
-        boolean admitted;
-        synchronized (slot._lock) {
-            if (!isRunCurrent(slot, state._generation)) {
-                return Outcome.success();
-            }
-            admitted = _storage.canAdmit(slot._name, snapshot.keyCount);
+        if (!isRunCurrent(slot, state._generation)) {
+            return Outcome.success();
         }
+        boolean admitted = _storage.canAdmit(slot._name, snapshot.keyCount);
         if (!admitted || !isRunCurrent(slot, state._generation)) {
             return Outcome.success();
         }
@@ -452,14 +447,12 @@ public final class LargeSegmentSynchronizer {
                 () -> !isRunCurrent(slot, state._generation));
         if (result instanceof LargeSegmentContentResult.Success) {
             InputStream stream = ((LargeSegmentContentResult.Success) result).decompressingStream();
-            synchronized (slot._lock) {
-                if (!isRunCurrent(slot, state._generation)) {
-                    closeContentStream(slot._name, stream);
-                    return Outcome.success();
-                }
-                return fromSnapshotApplyResult(slot, _storage.applySnapshot(slot._name, state._startCn,
-                        definition.changeNumber, snapshot.keyCount, stream));
+            if (!isRunCurrent(slot, state._generation)) {
+                closeContentStream(slot._name, stream);
+                return Outcome.success();
             }
+            return fromSnapshotApplyResult(slot, _storage.applySnapshot(slot._name, state._startCn,
+                    definition.changeNumber, snapshot.keyCount, stream));
         }
         return fromContentResult(slot, result, true);
     }
@@ -483,13 +476,11 @@ public final class LargeSegmentSynchronizer {
                         fileWithChanges.targetChangeNumber(),
                         ((LargeSegmentContentResult.Success) result).decompressingStream()));
             }
-            synchronized (slot._lock) {
-                if (!isRunCurrent(slot, state._generation)) {
-                    return Outcome.success();
-                }
-                applied = true;
-                return fromApplyResult(slot, _storage.applyDeltaChain(slot._name, state._startCn, targetCn, hops));
+            if (!isRunCurrent(slot, state._generation)) {
+                return Outcome.success();
             }
+            applied = true;
+            return fromApplyResult(slot, _storage.applyDeltaChain(slot._name, state._startCn, targetCn, hops));
         } finally {
             if (!applied) {
                 closeHops(slot._name, hops);
