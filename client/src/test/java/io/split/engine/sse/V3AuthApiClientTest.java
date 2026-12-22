@@ -49,14 +49,24 @@ public class V3AuthApiClientTest {
         Assert.assertTrue(response.isRetry());
     }
 
-    /** Verifies malformed token content fails closed without a retry loop. */
+    /** Verifies malformed token content is retryable instead of permanently disabling streaming. */
     @Test
-    public void malformedTokenFailsClosed() throws Exception {
+    public void malformedTokenIsRetryable() throws Exception {
         TokenSource.Fetcher fetcher = Mockito.mock(TokenSource.Fetcher.class);
         Mockito.when(fetcher.fetch()).thenReturn(new TokenSource.TokenResponse("not-a-jwt", null));
         AuthenticationResponse response = new V3AuthApiClient(fetcher).Authenticate();
         Assert.assertFalse(response.isPushEnabled());
-        Assert.assertFalse(response.isRetry());
+        Assert.assertTrue(response.isRetry());
+    }
+
+    /** Verifies an empty token is rejected before JWT decoding and retried. */
+    @Test
+    public void emptyTokenIsRetryable() throws Exception {
+        TokenSource.Fetcher fetcher = Mockito.mock(TokenSource.Fetcher.class);
+        Mockito.when(fetcher.fetch()).thenReturn(new TokenSource.TokenResponse("", null));
+        AuthenticationResponse response = new V3AuthApiClient(fetcher).Authenticate();
+        Assert.assertFalse(response.isPushEnabled());
+        Assert.assertTrue(response.isRetry());
     }
 
     private static String jwt() {
