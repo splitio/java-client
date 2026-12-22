@@ -15,6 +15,7 @@ import org.junit.Test;
 import org.mockito.Mockito;
 
 import java.io.ByteArrayInputStream;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -23,6 +24,7 @@ import java.util.List;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -388,6 +390,30 @@ public class LargeSegmentSynchronizerTest {
             fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
             await(() -> fixture.storage.contains("seg", "a").isMember());
             Assert.assertEquals(4, fixture.server.getRequestCount());
+        }
+    }
+
+    @Test
+    public void rejectedRfdSubmissionFinishesSlot() throws Exception {
+        InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(1));
+        try (Fixture fixture = new Fixture(10000, spy)) {
+            Field executorField = LargeSegmentSynchronizer.class.getDeclaredField("_rfdExecutor");
+            executorField.setAccessible(true);
+            ExecutorService rfdExecutor = (ExecutorService) executorField.get(fixture.synchronizer);
+            Mockito.doAnswer(invocation -> {
+                rfdExecutor.shutdownNow();
+                return -1L;
+            }).when(spy).changeNumber("seg");
+
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            Thread.sleep(100);
+
+            Field slotsField = LargeSegmentSynchronizer.class.getDeclaredField("_slots");
+            slotsField.setAccessible(true);
+            Object slot = ((java.util.Map<?, ?>) slotsField.get(fixture.synchronizer)).get("seg");
+            Field runningField = slot.getClass().getDeclaredField("_running");
+            runningField.setAccessible(true);
+            Assert.assertFalse(runningField.getBoolean(slot));
         }
     }
 

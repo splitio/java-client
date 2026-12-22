@@ -269,19 +269,17 @@ public final class LargeSegmentSynchronizer {
     }
 
     private void runSlot(Slot slot, Trigger trigger) {
-        RunState state;
         try {
-            state = new RunState(_storage.changeNumber(slot._name), trigger._forceFullSync);
+            RunState state = new RunState(_storage.changeNumber(slot._name), trigger._forceFullSync);
+            synchronize(slot, state).whenComplete((outcome, error) -> {
+                if (error != null || outcome == null) {
+                    outcome = failedOutcome(slot, error);
+                }
+                finish(slot, trigger, outcome);
+            });
         } catch (Throwable e) {
             finish(slot, trigger, failedOutcome(slot, e));
-            return;
         }
-        synchronize(slot, state).whenComplete((outcome, error) -> {
-            if (error != null || outcome == null) {
-                outcome = failedOutcome(slot, error);
-            }
-            finish(slot, trigger, outcome);
-        });
     }
 
     private Outcome failedOutcome(Slot slot, Throwable error) {
