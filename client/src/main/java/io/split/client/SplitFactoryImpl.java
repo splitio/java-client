@@ -812,6 +812,7 @@ public class SplitFactoryImpl implements SplitFactory {
         private final Consumer<Set<String>> _reconciler;
         private final SplitCacheProducer _splitCache;
         private final RuleBasedSegmentCacheConsumer _ruleBasedSegmentCache;
+        private final Object _lock = new Object();
 
         LargeSegmentDefinitionReconciler(LargeSegmentSynchronizer synchronizer, SplitCacheProducer splitCache,
                                          RuleBasedSegmentCacheConsumer ruleBasedSegmentCache) {
@@ -825,11 +826,14 @@ public class SplitFactoryImpl implements SplitFactory {
             _ruleBasedSegmentCache = ruleBasedSegmentCache;
         }
 
+        /** Collects and reconciles the latest large-segment references in callback order. */
         @Override
-        public synchronized void run() {
-            Set<String> references = new HashSet<>(_splitCache.getLargeSegments());
-            references.addAll(_ruleBasedSegmentCache.getLargeSegments());
-            _reconciler.accept(references);
+        public void run() {
+            synchronized (_lock) {
+                Set<String> references = new HashSet<>(_splitCache.getLargeSegments());
+                references.addAll(_ruleBasedSegmentCache.getLargeSegments());
+                _reconciler.accept(references);
+            }
         }
     }
 

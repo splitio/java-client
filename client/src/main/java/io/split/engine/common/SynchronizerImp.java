@@ -56,6 +56,7 @@ public class SynchronizerImp implements Synchronizer {
     private final SdkEventsNotifier _notifier;
     private final LargeSegmentSynchronizer _largeSegmentSynchronizer;
     private final Runnable _largeSegmentDefinitionsChanged;
+    private final Object _largeSegmentDefinitionsLock = new Object();
 
     public SynchronizerImp(SplitTasks splitTasks,
                            SplitFetcher splitFetcher,
@@ -140,27 +141,30 @@ public class SynchronizerImp implements Synchronizer {
         return fetchResult.isSuccess() && _segmentSynchronizationTaskImp.fetchAllSynchronous();
     }
 
+    /** Reconciles large-segment references after flag or rule-based-segment definition changes. */
     @Override
-    public synchronized void onDefinitionsChanged() {
-        if (_largeSegmentDefinitionsChanged != null) {
+    public void onDefinitionsChanged() {
+        synchronized (_largeSegmentDefinitionsLock) {
+            if (_largeSegmentDefinitionsChanged != null) {
+                try {
+                    _largeSegmentDefinitionsChanged.run();
+                } catch (RuntimeException e) {
+                    _log.warn("Large segment reference reconciliation failed; synchronization will continue", e);
+                }
+                return;
+            }
+            if (_largeSegmentSynchronizer == null) {
+                return;
+            }
             try {
-                _largeSegmentDefinitionsChanged.run();
+                Set<String> references = new HashSet<>(_splitCacheProducer.getLargeSegments());
+                if (_ruleBasedSegmentCacheProducer instanceof RuleBasedSegmentCacheConsumer) {
+                    references.addAll(((RuleBasedSegmentCacheConsumer) _ruleBasedSegmentCacheProducer).getLargeSegments());
+                }
+                _largeSegmentSynchronizer.onDefinitionsChanged(references);
             } catch (RuntimeException e) {
                 _log.warn("Large segment reference reconciliation failed; synchronization will continue", e);
             }
-            return;
-        }
-        if (_largeSegmentSynchronizer == null) {
-            return;
-        }
-        try {
-            Set<String> references = new HashSet<>(_splitCacheProducer.getLargeSegments());
-            if (_ruleBasedSegmentCacheProducer instanceof RuleBasedSegmentCacheConsumer) {
-                references.addAll(((RuleBasedSegmentCacheConsumer) _ruleBasedSegmentCacheProducer).getLargeSegments());
-            }
-            _largeSegmentSynchronizer.onDefinitionsChanged(references);
-        } catch (RuntimeException e) {
-            _log.warn("Large segment reference reconciliation failed; synchronization will continue", e);
         }
     }
 
