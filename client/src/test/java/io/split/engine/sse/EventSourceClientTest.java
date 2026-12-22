@@ -5,6 +5,8 @@ import io.split.client.RequestDecorator;
 import io.split.engine.sse.client.SSEClient;
 import io.split.engine.sse.dtos.CommonChangeNotification;
 import io.split.engine.sse.dtos.ErrorNotification;
+import io.split.engine.sse.workers.FeatureFlagsWorker;
+import io.split.engine.sse.workers.SegmentsWorkerImp;
 import io.split.telemetry.storage.InMemoryTelemetryStorage;
 import io.split.telemetry.storage.TelemetryRuntimeProducer;
 import org.apache.hc.client5.http.config.RequestConfig;
@@ -114,6 +116,18 @@ public class EventSourceClientTest {
                 .untilAsserted(() -> Mockito.verify(_pushStatusTracker, Mockito.times(1)).handleIncomingAblyError(Mockito.any(ErrorNotification.class)));
 
         Mockito.verify(_pushStatusTracker, Mockito.times(1)).handleSseStatus(SSEClient.StatusMessage.FIRST_EVENT);
+    }
+
+    /** Verifies the legacy build overload remains usable without a synchronizer. */
+    @Test
+    public void legacyBuildCreatesEventSourceWithoutSynchronizer() {
+        FeatureFlagsWorker featureFlagsWorker = Mockito.mock(FeatureFlagsWorker.class);
+        SegmentsWorkerImp segmentWorker = Mockito.mock(SegmentsWorkerImp.class);
+        EventSourceClient client = EventSourceClientImp.build("http://localhost", featureFlagsWorker, segmentWorker,
+                _pushStatusTracker, buildHttpClient(), Mockito.mock(InMemoryTelemetryStorage.class), null,
+                new RequestDecorator(null));
+        Assert.assertNotNull(client);
+        client.stop();
     }
 
     private SSEMockServer buildSSEMockServer(SSEMockServer.SseEventQueue eventQueue) {

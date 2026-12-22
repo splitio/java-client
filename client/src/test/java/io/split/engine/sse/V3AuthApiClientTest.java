@@ -75,6 +75,23 @@ public class V3AuthApiClientTest {
         Assert.assertTrue(response.isRetry());
     }
 
+    /** Verifies a missing response body defaults to streaming enabled. */
+    @Test
+    public void missingBodyAllowsStreaming() throws Exception {
+        TokenSource.Fetcher fetcher = Mockito.mock(TokenSource.Fetcher.class);
+        Mockito.when(fetcher.fetch()).thenReturn(new TokenSource.TokenResponse(jwt(), null));
+        Assert.assertTrue(new V3AuthApiClient(fetcher).Authenticate().isPushEnabled());
+    }
+
+    /** Verifies missing streaming config defaults to streaming enabled. */
+    @Test
+    public void missingStreamingConfigAllowsStreaming() throws Exception {
+        TokenSource.Fetcher fetcher = Mockito.mock(TokenSource.Fetcher.class);
+        JsonObject body = Json.fromJson("{\"config\":{}}", JsonObject.class);
+        Mockito.when(fetcher.fetch()).thenReturn(new TokenSource.TokenResponse(jwt(), body));
+        Assert.assertTrue(new V3AuthApiClient(fetcher).Authenticate().isPushEnabled());
+    }
+
     /** Verifies a missing fetcher remains retryable instead of throwing. */
     @Test
     public void nullFetcherIsRetryable() {

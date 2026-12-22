@@ -1,19 +1,29 @@
 package io.split.engine.common;
 
+import io.split.client.interceptors.FlagSetsFilter;
+import io.split.client.lifecycle.SdkEventsNotifier;
+import io.split.engine.experiments.RuleBasedSegmentParser;
+import io.split.engine.experiments.SplitParser;
 import io.split.engine.sse.AuthApiClient;
 import io.split.engine.sse.EventSourceClient;
 import io.split.engine.sse.PushStatusTracker;
 import io.split.engine.sse.PushStatusTrackerImp;
 import io.split.engine.sse.client.SSEClient;
 import io.split.engine.sse.dtos.AuthenticationResponse;
-import io.split.engine.sse.workers.SegmentsWorkerImp;
 import io.split.engine.sse.workers.FeatureFlagsWorker;
+import io.split.engine.sse.workers.SegmentsWorkerImp;
+import io.split.service.SplitHttpClient;
+import io.split.storages.RuleBasedSegmentCache;
+import io.split.storages.SplitCacheProducer;
 import io.split.telemetry.storage.InMemoryTelemetryStorage;
 import io.split.telemetry.storage.TelemetryStorage;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mockito;
+
+import java.util.concurrent.LinkedBlockingQueue;
 
 public class PushManagerTest {
     private AuthApiClient _authApiClient;
@@ -41,6 +51,28 @@ public class PushManagerTest {
                 _pushStatusTracker,
                 _telemetryStorage,
                 null);
+    }
+
+    /** Verifies both legacy build overloads construct independent push managers. */
+    @Test
+    public void legacyBuildOverloadsConstructPushManagers() {
+        SplitAPI splitAPI = Mockito.mock(SplitAPI.class);
+        Mockito.when(splitAPI.getHttpClient()).thenReturn(Mockito.mock(SplitHttpClient.class));
+        Mockito.when(splitAPI.getSseHttpClient()).thenReturn(Mockito.mock(CloseableHttpClient.class));
+        Synchronizer synchronizer = Mockito.mock(Synchronizer.class);
+        SplitCacheProducer splitCache = Mockito.mock(SplitCacheProducer.class);
+        RuleBasedSegmentCache ruleBasedSegmentCache = Mockito.mock(RuleBasedSegmentCache.class);
+        FlagSetsFilter flagSetsFilter = Mockito.mock(FlagSetsFilter.class);
+        PushManager first = PushManagerImp.build(synchronizer, "http://localhost", "http://localhost", splitAPI,
+                new LinkedBlockingQueue<>(), _telemetryStorage, null, new SplitParser(), splitCache, flagSetsFilter,
+                ruleBasedSegmentCache, new RuleBasedSegmentParser());
+        PushManager second = PushManagerImp.build(synchronizer, "http://localhost", "http://localhost", splitAPI,
+                new LinkedBlockingQueue<>(), _telemetryStorage, null, new SplitParser(), splitCache, flagSetsFilter,
+                ruleBasedSegmentCache, new RuleBasedSegmentParser(), SdkEventsNotifier.NOOP);
+        Assert.assertNotNull(first);
+        Assert.assertNotNull(second);
+        first.stop();
+        second.stop();
     }
 
     @Test

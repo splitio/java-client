@@ -148,7 +148,7 @@ public class SynchronizerTest {
         InMemoryLargeSegmentStorage storage = Mockito.spy(new InMemoryLargeSegmentStorage(10));
         LargeSegmentSynchronizer coordinator = new LargeSegmentSynchronizer(storage,
                 new LargeSegmentRfdClient(server.url("/").uri(), httpClient),
-                new LargeSegmentContentClient(httpClient), httpClient, 1, 2, 10000, null);
+                new LargeSegmentContentClient(httpClient), httpClient, 1, 2, 1, null);
         try {
             Mockito.when(_splitCacheProducer.getLargeSegments()).thenReturn(Collections.emptySet());
             new SynchronizerImp(_splitTasks, _splitFetcher, _splitCacheProducer, _segmentCacheProducer,
@@ -174,6 +174,13 @@ public class SynchronizerTest {
             }
             Assert.assertEquals(2, Collections.frequency(paths, "/v2/largeSegmentDefinition/fromSplit"));
             Assert.assertEquals(2, Collections.frequency(paths, "/v2/largeSegmentDefinition/fromRbs"));
+
+            synchronizer.onLargeSegmentDefinitionUpdateError();
+            RecordedRequest fallback = server.takeRequest(1, java.util.concurrent.TimeUnit.SECONDS);
+            Assert.assertNotNull(fallback);
+            paths.add(fallback.getPath());
+            Assert.assertTrue(fallback.getPath().startsWith("/v2/largeSegmentDefinition/"));
+            Assert.assertEquals(5, paths.size());
 
             Mockito.when(_splitCacheProducer.getChangeNumber()).thenReturn(5L);
             Mockito.when(ruleBasedSegmentCache.getChangeNumber()).thenReturn(5L);

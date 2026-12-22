@@ -1130,6 +1130,7 @@ public class LargeSegmentSynchronizerTest {
             for (int changeNumber = 1; changeNumber <= 10; changeNumber++) {
                 fixture.synchronizer.onDefinitionUpdate("seg", changeNumber, 500);
             }
+            fixture.synchronizer.onDefinitionUpdate("seg", 5, 500);
             Thread.sleep(100);
             Assert.assertEquals(1, fixture.server.getRequestCount());
             await(() -> fixture.server.getRequestCount() == 2);
@@ -1170,6 +1171,7 @@ public class LargeSegmentSynchronizerTest {
             fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
             await(() -> fixture.server.getRequestCount() == 1);
             fixture.synchronizer.onDefinitionUpdate("seg", 1, 200);
+            fixture.synchronizer.debouncedSweep();
             fixture.synchronizer.shutdown();
             Thread.sleep(300);
             Assert.assertEquals(1, fixture.server.getRequestCount());
@@ -1182,6 +1184,8 @@ public class LargeSegmentSynchronizerTest {
         coordinator.sweep();
         coordinator.onCorrupt("seg");
         coordinator.onTokenRefresh();
+        coordinator.onDefinitionUpdate("seg", 1, 0);
+        coordinator.debouncedSweep();
         coordinator.startPolling();
         coordinator.stopPolling();
         coordinator.shutdown();

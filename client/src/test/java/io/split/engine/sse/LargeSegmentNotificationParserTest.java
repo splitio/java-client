@@ -1,5 +1,8 @@
 package io.split.engine.sse;
 
+import io.split.client.utils.Json;
+import io.split.engine.sse.dtos.GenericNotificationData;
+import io.split.engine.sse.dtos.IncomingNotification;
 import io.split.engine.sse.dtos.LargeSegmentDefinitionUpdateNotification;
 import io.split.engine.sse.exceptions.EventParsingException;
 import org.junit.Assert;
@@ -67,6 +70,23 @@ public class LargeSegmentNotificationParserTest {
         entries.clear();
         Assert.assertEquals(1, notification.getEntries().size());
         notification.getEntries().clear();
+    }
+
+    /** Verifies raw unknown types and builder-provided entries preserve their contracts. */
+    @Test
+    public void rawTypeAndBuilderEntriesPreserveContracts() {
+        GenericNotificationData unknown = Json.fromJson("{\"type\":\"LS_DEFINITION_UPDATE_V2\"}",
+                GenericNotificationData.class);
+        Assert.assertNull(unknown.getType());
+        Assert.assertEquals(LargeSegmentDefinitionUpdateNotification.TYPE_V2, unknown.getNotificationType());
+        Assert.assertNull(GenericNotificationData.builder().build().getType());
+        GenericNotificationData legacy = Json.fromJson("{\"type\":\"SPLIT_UPDATE\"}", GenericNotificationData.class);
+        Assert.assertEquals(IncomingNotification.Type.SPLIT_UPDATE, legacy.getType());
+        LargeSegmentDefinitionUpdateNotification.Entry entry = new LargeSegmentDefinitionUpdateNotification.Entry("a", 1L, 1L);
+        GenericNotificationData built = GenericNotificationData.builder()
+                .largeSegments(java.util.Collections.singletonList(entry)).build();
+        Assert.assertEquals(1, built.getLargeSegments().size());
+        Assert.assertEquals("a", built.getLargeSegments().get(0).getName());
     }
 
     private LargeSegmentDefinitionUpdateNotification parse(String data) throws Exception {

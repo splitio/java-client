@@ -26,7 +26,7 @@ public class LargeSegmentNotificationProcessorTest {
         _segmentWorker = Mockito.mock(SegmentsWorkerImp.class);
         _pushStatusTracker = Mockito.mock(PushStatusTracker.class);
         _synchronizer = Mockito.mock(Synchronizer.class);
-        _processor = new NotificationProcessorImp(_featureFlagsWorker, _segmentWorker, _pushStatusTracker, _synchronizer);
+        _processor = NotificationProcessorImp.build(_featureFlagsWorker, _segmentWorker, _pushStatusTracker, _synchronizer);
     }
 
     /** Verifies every valid entry is forwarded with its own CN and interval. */
@@ -53,6 +53,25 @@ public class LargeSegmentNotificationProcessorTest {
         _processor.process(notification(LargeSegmentDefinitionUpdateNotification.TYPE_V2,
                 new LargeSegmentDefinitionUpdateNotification.Entry("a", 2L, 10L),
                 new LargeSegmentDefinitionUpdateNotification.Entry(null, 3L, 20L)));
+        Mockito.verify(_synchronizer).onLargeSegmentDefinitionUpdateError();
+        Mockito.verify(_synchronizer, Mockito.never())
+                .onLargeSegmentDefinitionUpdate(Mockito.anyString(), Mockito.anyLong(), Mockito.anyLong());
+    }
+
+    /** Verifies a V2 update without a synchronizer is a no-op. */
+    @Test
+    public void missingSynchronizerIsANoOp() {
+        NotificationProcessorImp processor = new NotificationProcessorImp(_featureFlagsWorker, _segmentWorker, _pushStatusTracker);
+        processor.process(notification(LargeSegmentDefinitionUpdateNotification.TYPE_V2,
+                new LargeSegmentDefinitionUpdateNotification.Entry("a", 2L, 10L)));
+        Mockito.verifyZeroInteractions(_synchronizer, _featureFlagsWorker, _segmentWorker, _pushStatusTracker);
+    }
+
+    /** Verifies a negative interval uses fallback without scheduling any entry. */
+    @Test
+    public void negativeIntervalUsesFallback() {
+        _processor.process(notification(LargeSegmentDefinitionUpdateNotification.TYPE_V2,
+                new LargeSegmentDefinitionUpdateNotification.Entry("a", 2L, -1L)));
         Mockito.verify(_synchronizer).onLargeSegmentDefinitionUpdateError();
         Mockito.verify(_synchronizer, Mockito.never())
                 .onLargeSegmentDefinitionUpdate(Mockito.anyString(), Mockito.anyLong(), Mockito.anyLong());
