@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongUnaryOperator;
 
 public class LargeSegmentSynchronizerTest {
     private static final long TIMEOUT_MS = 5000;
@@ -405,6 +406,50 @@ public class LargeSegmentSynchronizerTest {
     }
 
     @Test
+    public void consecutiveRetriesPauseUntilExternalTrigger() throws Exception {
+        try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(1), upperBound -> 1)) {
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    return new MockResponse().setResponseCode(500);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.server.getRequestCount() == 10);
+            Thread.sleep(100);
+            Assert.assertEquals(10, fixture.server.getRequestCount());
+
+            fixture.synchronizer.sweep();
+            await(() -> fixture.server.getRequestCount() >= 11);
+        }
+    }
+
+    @Test
+    public void nullReferencesAreIgnoredWithoutEvicting() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            fixture.storage.applySnapshot("seg", -1, 1, 1,
+                    new ByteArrayInputStream("a\n".getBytes(StandardCharsets.UTF_8)));
+            fixture.synchronizer.onDefinitionsChanged(null);
+            Assert.assertTrue(fixture.storage.contains("seg", "a").isMember());
+            Assert.assertEquals(0, fixture.server.getRequestCount());
+        }
+    }
+
+    @Test
+    public void invalidLimitsClampAndDefaultThreadsAreNamedDaemons() throws Exception {
+        Thread thread = LargeSegmentSynchronizer.defaultThreadFactory().newThread(() -> { });
+        Assert.assertTrue(thread.isDaemon());
+        Assert.assertTrue(thread.getName().startsWith("split-large-segment-"));
+        try (Fixture fixture = new Fixture(10000)) {
+            LargeSegmentSynchronizer clamped = new LargeSegmentSynchronizer(fixture.storage,
+                    new LargeSegmentRfdClient(fixture.server.url("/").uri(), fixture.httpClient),
+                    new LargeSegmentContentClient(fixture.httpClient), fixture.httpClient,
+                    0, 0, 0, null, upperBound -> 1);
+            clamped.shutdown();
+        }
+    }
+
+    @Test
     public void capacityAdmissionFailureDoesNotDownloadOrRetryImmediately() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
             fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/unused", 2)));
@@ -450,6 +495,10 @@ public class LargeSegmentSynchronizerTest {
         }
 
         Fixture(long pollingIntervalMs, InMemoryLargeSegmentStorage storage) throws Exception {
+            this(pollingIntervalMs, storage, upperBound -> Math.max(1, upperBound / 2));
+        }
+
+        Fixture(long pollingIntervalMs, InMemoryLargeSegmentStorage storage, LongUnaryOperator jitter) throws Exception {
             this.storage = storage;
             server.start();
             TokenSource tokens = Mockito.mock(TokenSource.class);
@@ -459,7 +508,7 @@ public class LargeSegmentSynchronizerTest {
             synchronizer = new LargeSegmentSynchronizer(storage,
                     new LargeSegmentRfdClient(server.url("/").uri(), httpClient),
                     new LargeSegmentContentClient(httpClient), httpClient, 1, 2,
-                    pollingIntervalMs, Executors.defaultThreadFactory(), upperBound -> Math.max(1, upperBound / 2));
+                    pollingIntervalMs, Executors.defaultThreadFactory(), jitter);
         }
 
         @Override

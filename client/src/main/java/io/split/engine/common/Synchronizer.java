@@ -13,7 +13,9 @@ public interface Synchronizer {
     void stopPeriodicDataRecording();
     void forceRefreshSegment(String segmentName);
 
+    /** Reconciles large-segment references after a successful flag/RBS definition update. */
     default void onDefinitionsChanged() { }
 
+    /** Triggers a conditional large-segment sweep without blocking SDK readiness. */
     default void sweepLargeSegments() { }
 }

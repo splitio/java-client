@@ -1,5 +1,6 @@
 package io.split.client.largesegments;
 
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import io.split.client.dtos.LargeSegmentDefinitionV2;
 import io.split.engine.common.Backoff;
 import io.split.storages.LargeSegmentProducerStorage;
@@ -25,11 +26,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongUnaryOperator;
 
+/** Coordinates bounded asynchronous large-segment synchronization and lifecycle. */
 public final class LargeSegmentSynchronizer {
-    private static final Logger _log = LoggerFactory.getLogger(LargeSegmentSynchronizer.class);
+    private static final Logger LOG = LoggerFactory.getLogger(LargeSegmentSynchronizer.class);
     private static final long UNKNOWN_TARGET_CN = Long.MIN_VALUE;
     private static final long BACKOFF_BASE_MS = 1000;
     private static final long BACKOFF_MAX_MS = TimeUnit.MINUTES.toMillis(5);
+    private static final int MAX_CONSECUTIVE_RETRIES = 10;
 
     private final LargeSegmentProducerStorage _storage;
     private final LargeSegmentRfdClient _rfdClient;
@@ -50,6 +53,10 @@ public final class LargeSegmentSynchronizer {
     private boolean _referencesInitialized;
     private ScheduledFuture<?> _pollingTask;
 
+    /**
+     * Creates a coordinator with independent definition-fetch and download/build budgets.
+     * Invalid limits are clamped to their minimum safe values instead of escaping into the host application.
+     */
     public LargeSegmentSynchronizer(LargeSegmentProducerStorage storage,
                                     LargeSegmentRfdClient rfdClient,
                                     LargeSegmentContentClient contentClient,
@@ -75,22 +82,27 @@ public final class LargeSegmentSynchronizer {
         _rfdClient = rfdClient;
         _contentClient = contentClient;
         _httpClient = httpClient;
-        if (maxConcurrentSyncs <= 0 || maxConcurrentFetches <= 0) {
-            throw new IllegalArgumentException("Large segment concurrency limits must be positive");
+        int syncLimit = Math.max(1, maxConcurrentSyncs);
+        int fetchLimit = Math.max(1, maxConcurrentFetches);
+        long intervalMs = Math.max(1, pollingIntervalMs);
+        if (syncLimit != maxConcurrentSyncs || fetchLimit != maxConcurrentFetches || intervalMs != pollingIntervalMs) {
+            LOG.warn("Large segment concurrency and polling limits were clamped to safe minimum values");
         }
-        if (pollingIntervalMs <= 0) {
-            throw new IllegalArgumentException("pollingIntervalMs must be positive");
-        }
-        _fetchPermits = new Semaphore(maxConcurrentFetches);
-        _syncPermits = new Semaphore(maxConcurrentSyncs);
-        ThreadFactory actualThreadFactory = threadFactory == null ? Executors.defaultThreadFactory() : threadFactory;
-        _executor = Executors.newFixedThreadPool(maxConcurrentSyncs + maxConcurrentFetches, actualThreadFactory);
+        _fetchPermits = new Semaphore(fetchLimit);
+        _syncPermits = new Semaphore(syncLimit);
+        ThreadFactory actualThreadFactory = threadFactory == null ? defaultThreadFactory() : threadFactory;
+        _executor = Executors.newFixedThreadPool(syncLimit + fetchLimit, actualThreadFactory);
         _pollExecutor = Executors.newSingleThreadScheduledExecutor(actualThreadFactory);
-        _pollingIntervalMs = pollingIntervalMs;
+        _pollingIntervalMs = intervalMs;
         _jitter = jitter;
     }
 
+    /** Applies added and removed flag/RBS references without blocking the caller. */
     public void onDefinitionsChanged(Set<String> referencedNames) {
+        if (referencedNames == null) {
+            LOG.warn("Ignoring a null large-segment reference set");
+            return;
+        }
         Set<String> references = new HashSet<>(referencedNames);
         Set<String> added;
         Set<String> removed;
@@ -113,6 +125,7 @@ public final class LargeSegmentSynchronizer {
         }
     }
 
+    /** Triggers a conditional synchronization of every currently referenced segment. */
     public void sweep() {
         if (_shutdown.get()) {
             return;
@@ -130,12 +143,14 @@ public final class LargeSegmentSynchronizer {
         }
     }
 
+    /** Sweeps references after a token refresh only while polling is active. */
     public void onTokenRefresh() {
         if (_polling.get()) {
             sweep();
         }
     }
 
+    /** Marks a segment corrupt and schedules a full snapshot without a since parameter. */
     public void onCorrupt(String name) {
         if (_shutdown.get()) {
             return;
@@ -144,6 +159,7 @@ public final class LargeSegmentSynchronizer {
         trigger(name, UNKNOWN_TARGET_CN, true);
     }
 
+    /** Starts staggered periodic synchronization with an immediate first sweep. */
     public void startPolling() {
         synchronized (_lifecycleLock) {
             if (_shutdown.get() || _pollingTask != null) {
@@ -155,6 +171,7 @@ public final class LargeSegmentSynchronizer {
         }
     }
 
+    /** Stops future polling ticks while allowing active synchronizations to finish. */
     public void stopPolling() {
         synchronized (_lifecycleLock) {
             _polling.set(false);
@@ -165,6 +182,7 @@ public final class LargeSegmentSynchronizer {
         }
     }
 
+    /** Cancels pending work and closes the large-segment HTTP client. */
     public void shutdown() {
         if (!_shutdown.compareAndSet(false, true)) {
             return;
@@ -185,7 +203,7 @@ public final class LargeSegmentSynchronizer {
         try {
             _httpClient.close();
         } catch (IOException e) {
-            _log.warn("Error closing large segment HTTP client during shutdown", e);
+            LOG.warn("Error closing large segment HTTP client during shutdown", e);
         }
     }
 
@@ -237,6 +255,10 @@ public final class LargeSegmentSynchronizer {
         if (slot._running || slot._retryTask != null || slot._pending == null || _shutdown.get()) {
             return;
         }
+        if (slot._consecutiveRetries >= MAX_CONSECUTIVE_RETRIES) {
+            slot._consecutiveRetries = 0;
+            slot._backoff.reset();
+        }
         Trigger trigger = slot._pending;
         slot._pending = null;
         slot._running = true;
@@ -251,7 +273,7 @@ public final class LargeSegmentSynchronizer {
             if (_shutdown.get()) {
                 outcome = Outcome.success();
             } else {
-                _log.error("Large segment {} sync failed unexpectedly", slot._name, e);
+                LOG.error("Large segment {} sync failed unexpectedly", slot._name, e);
                 outcome = Outcome.retry(null);
             }
         } finally {
@@ -278,7 +300,7 @@ public final class LargeSegmentSynchronizer {
                 return Outcome.rfdNotFound();
             }
             if (rfd instanceof RfdResult.Forbidden) {
-                _log.error("Large segment {} definition fetch was forbidden", slot._name);
+                LOG.error("Large segment {} definition fetch was forbidden", slot._name);
                 return Outcome.retry(null);
             }
             if (rfd instanceof RfdResult.RetryableError) {
@@ -396,7 +418,7 @@ public final class LargeSegmentSynchronizer {
             return fromApplyResult(slot, _storage.applyDeltaChain(slot._name, startCn, targetCn, hops));
         } finally {
             if (!applied) {
-                closeHops(hops);
+                closeHops(slot._name, hops);
             }
             _syncPermits.release();
         }
@@ -427,7 +449,7 @@ public final class LargeSegmentSynchronizer {
             return Outcome.contentNotFound();
         }
         if (result instanceof LargeSegmentContentResult.Forbidden) {
-            _log.error("Large segment content fetch was forbidden");
+            LOG.error("Large segment content fetch was forbidden");
             return Outcome.retry(null);
         }
         if (result instanceof LargeSegmentContentResult.Cancelled
@@ -444,7 +466,7 @@ public final class LargeSegmentSynchronizer {
 
     private void finish(Slot slot, Trigger trigger, Outcome outcome) {
         if (outcome._kind == OutcomeKind.STALE) {
-            _log.error("Large segment {} changed while applying a generation; triggering a fresh sync", slot._name);
+            LOG.error("Large segment {} changed while applying a generation; triggering a fresh sync", slot._name);
             synchronized (slot._lock) {
                 slot._pending = merge(slot._pending, new Trigger(trigger._targetCn, true));
             }
@@ -461,6 +483,7 @@ public final class LargeSegmentSynchronizer {
                 return;
             }
             if (outcome._kind == OutcomeKind.SUCCESS) {
+                slot._consecutiveRetries = 0;
                 slot._backoff.reset();
                 _notFoundLogged.remove(slot._name);
                 long localCn = _storage.changeNumber(slot._name);
@@ -472,10 +495,18 @@ public final class LargeSegmentSynchronizer {
                 return;
             }
 
+            slot._consecutiveRetries++;
+            if (slot._consecutiveRetries >= MAX_CONSECUTIVE_RETRIES) {
+                slot._pending = null;
+                LOG.error("Large segment {} reached {} consecutive failures; pausing retries until the next trigger",
+                        slot._name, MAX_CONSECUTIVE_RETRIES);
+                return;
+            }
+
             long delayMs;
             if (outcome._kind == OutcomeKind.RFD_NOT_FOUND) {
                 if (_notFoundLogged.add(slot._name)) {
-                    _log.warn("Large segment {} definition was not found; retrying at the polling cadence", slot._name);
+                    LOG.warn("Large segment {} definition was not found; retrying at the polling cadence", slot._name);
                 }
                 delayMs = _pollingIntervalMs;
             } else {
@@ -521,14 +552,18 @@ public final class LargeSegmentSynchronizer {
         }
     }
 
-    private static void closeHops(List<LargeSegmentProducerStorage.DeltaHop> hops) {
+    private static void closeHops(String name, List<LargeSegmentProducerStorage.DeltaHop> hops) {
         for (LargeSegmentProducerStorage.DeltaHop hop : hops) {
             try {
                 hop.stream().close();
-            } catch (IOException ignored) {
-                // Best-effort cleanup on a failed delta download.
+            } catch (IOException e) {
+                LOG.warn("Error closing large segment {} delta stream {} -> {}", name, hop.sc(), hop.tc(), e);
             }
         }
+    }
+
+    static ThreadFactory defaultThreadFactory() {
+        return new ThreadFactoryBuilder().setDaemon(true).setNameFormat("split-large-segment-%d").build();
     }
 
     private static Trigger merge(Trigger current, Trigger next) {
@@ -619,6 +654,7 @@ public final class LargeSegmentSynchronizer {
         private final Object _lock = new Object();
         private final Backoff _backoff = new Backoff(BACKOFF_BASE_MS, BACKOFF_MAX_MS);
         private boolean _running;
+        private int _consecutiveRetries;
         private volatile boolean _cancelled;
         private Trigger _pending;
         private ScheduledFuture<?> _retryTask;
