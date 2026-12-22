@@ -19,7 +19,6 @@ import org.junit.Test;
 import org.mockito.Mockito;
 
 import java.io.StringWriter;
-import java.lang.reflect.Field;
 import java.util.Arrays;
 import java.util.Collections;
 
@@ -126,10 +125,7 @@ public class LargeSegmentMatcherTest {
 
     @Test
     public void warningCacheIsBounded() throws Exception {
-        Field warnedField = LargeSegmentMatcher.class.getDeclaredField("WARNED");
-        warnedField.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        Cache<String, Boolean> warned = (Cache<String, Boolean>) warnedField.get(null);
+        Cache<String, Boolean> warned = LargeSegmentMatcher.WARNED;
         for (int i = 0; i < 1001; i++) {
             warned.asMap().putIfAbsent("capacity-" + i, Boolean.TRUE);
         }

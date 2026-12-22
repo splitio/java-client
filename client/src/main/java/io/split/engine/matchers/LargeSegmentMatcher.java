@@ -18,7 +18,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
  */
 public class LargeSegmentMatcher implements Matcher {
     private static final Logger _log = LoggerFactory.getLogger(LargeSegmentMatcher.class);
-    private static final Cache<String, Boolean> WARNED = CacheBuilder.newBuilder().maximumSize(1000).build();
+    static final Cache<String, Boolean> WARNED = CacheBuilder.newBuilder().maximumSize(1000).build();
 
     private final String _largeSegmentName;
 
