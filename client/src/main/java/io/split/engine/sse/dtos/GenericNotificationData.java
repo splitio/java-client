@@ -75,7 +75,14 @@ public class GenericNotificationData {
     }
 
     public IncomingNotification.Type getType() {
-        return type == null ? null : IncomingNotification.Type.valueOf(type);
+        if (type == null) {
+            return null;
+        }
+        try {
+            return IncomingNotification.Type.valueOf(type);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     /** Returns the raw wire type, including values outside the legacy public enum. */

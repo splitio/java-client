@@ -19,6 +19,7 @@ public class LargeSegmentNotificationParserTest {
                 "{\"type\":\"LS_DEFINITION_UPDATE_V2\",\"cn\":10,\"ls\":["
                         + "{\"n\":\"seg\",\"cn\":11,\"i\":50,\"t\":\"LS_NEW_DEFINITION\",\"v\":\"2.0\"}]}");
         Assert.assertEquals(LargeSegmentDefinitionUpdateNotification.TYPE_V2, notification.getNotificationType());
+        Assert.assertNull(notification.getType());
         Assert.assertEquals(1, notification.getEntries().size());
         Assert.assertEquals("seg", notification.getEntries().get(0).getName());
         Assert.assertEquals(Long.valueOf(11), notification.getEntries().get(0).getChangeNumber());
