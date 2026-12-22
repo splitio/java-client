@@ -14,6 +14,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -78,10 +79,11 @@ public final class LargeSegmentSynchronizer {
                              long pollingIntervalMs,
                              ThreadFactory threadFactory,
                              LongUnaryOperator jitter) {
-        _storage = storage;
-        _rfdClient = rfdClient;
-        _contentClient = contentClient;
-        _httpClient = httpClient;
+        _storage = Objects.requireNonNull(storage, "storage");
+        _rfdClient = Objects.requireNonNull(rfdClient, "rfdClient");
+        _contentClient = Objects.requireNonNull(contentClient, "contentClient");
+        _httpClient = Objects.requireNonNull(httpClient, "httpClient");
+        Objects.requireNonNull(jitter, "jitter");
         int syncLimit = Math.max(1, maxConcurrentSyncs);
         int fetchLimit = Math.max(1, maxConcurrentFetches);
         long intervalMs = Math.max(1, pollingIntervalMs);

@@ -12,5 +12,6 @@ public class Labels {
     public static final String LS_NOT_READY = "ls_not_ready";
     public static final String LS_ENGINE_MISSING = "ls_engine_missing";
     public static final String LS_CAPACITY_EXCEEDED = "ls_capacity_exceeded";
+    /** Treatment label returned when large-segment data is corrupt. */
     public static final String LS_CORRUPT = "ls_corrupt";
 }

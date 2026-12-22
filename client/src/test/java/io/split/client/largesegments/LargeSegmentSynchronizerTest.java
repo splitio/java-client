@@ -763,6 +763,26 @@ public class LargeSegmentSynchronizerTest {
     }
 
     @Test
+    public void requiredConstructorDependenciesAreRejectedEagerly() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            assertRejectsNullDependency(() -> new LargeSegmentSynchronizer(null,
+                    new LargeSegmentRfdClient(fixture.server.url("/").uri(), fixture.httpClient),
+                    new LargeSegmentContentClient(fixture.httpClient), fixture.httpClient, 1, 1, 10000, null));
+            assertRejectsNullDependency(() -> new LargeSegmentSynchronizer(fixture.storage, null,
+                    new LargeSegmentContentClient(fixture.httpClient), fixture.httpClient, 1, 1, 10000, null));
+            assertRejectsNullDependency(() -> new LargeSegmentSynchronizer(fixture.storage,
+                    new LargeSegmentRfdClient(fixture.server.url("/").uri(), fixture.httpClient),
+                    null, fixture.httpClient, 1, 1, 10000, null));
+            assertRejectsNullDependency(() -> new LargeSegmentSynchronizer(fixture.storage,
+                    new LargeSegmentRfdClient(fixture.server.url("/").uri(), fixture.httpClient),
+                    new LargeSegmentContentClient(fixture.httpClient), null, 1, 1, 10000, null));
+            assertRejectsNullDependency(() -> new LargeSegmentSynchronizer(fixture.storage,
+                    new LargeSegmentRfdClient(fixture.server.url("/").uri(), fixture.httpClient),
+                    new LargeSegmentContentClient(fixture.httpClient), fixture.httpClient, 1, 1, 10000, null, null));
+        }
+    }
+
+    @Test
     public void capacityAdmissionFailureDoesNotDownloadOrRetryImmediately() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
             fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/unused", 2)));
@@ -771,6 +791,15 @@ public class LargeSegmentSynchronizerTest {
                     == LargeSegmentConsumerStorage.State.CAPACITY_EXCEEDED);
             Thread.sleep(200);
             Assert.assertEquals(1, fixture.server.getRequestCount());
+        }
+    }
+
+    private static void assertRejectsNullDependency(Runnable constructor) {
+        try {
+            constructor.run();
+            Assert.fail("Expected NullPointerException");
+        } catch (NullPointerException expected) {
+            // Required dependencies are rejected before executor creation.
         }
     }
 
