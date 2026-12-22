@@ -95,7 +95,7 @@ public class SplitFetcherImp implements SplitFetcher {
             try {
                 _definitionsChangedListener.run();
             } catch (RuntimeException e) {
-                _log.warn("Large segment definition-change listener failed; polling will continue", e);
+                _log.warn("Large segment definition-change listener failed; the refresh result will be preserved", e);
             }
         }
         return result;

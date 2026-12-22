@@ -307,7 +307,6 @@ public final class LargeSegmentSynchronizer {
             return CompletableFuture.completedFuture(Outcome.rfdNotFound());
         }
         if (rfd instanceof RfdResult.Forbidden) {
-            LOG.error("Large segment {} definition fetch was forbidden", slot._name);
             return CompletableFuture.completedFuture(Outcome.retry(null).withDiagnostics("rfd", "http_403", 403, null));
         }
         if (rfd instanceof RfdResult.RetryableError) {
@@ -350,7 +349,8 @@ public final class LargeSegmentSynchronizer {
             outcome = CompletableFuture.supplyAsync(
                     () -> downloadAndApplyDelta(slot, state._startCn, definition.changeNumber, chain), _syncExecutor)
                     .thenCompose(deltaOutcome -> {
-                        if (deltaOutcome._kind == OutcomeKind.SUCCESS || deltaOutcome._kind == OutcomeKind.STALE) {
+                        if (deltaOutcome._kind == OutcomeKind.SUCCESS || deltaOutcome._kind == OutcomeKind.STALE
+                                || deltaOutcome._kind == OutcomeKind.CAPACITY) {
                             return CompletableFuture.completedFuture(deltaOutcome);
                         }
                         return CompletableFuture.supplyAsync(
@@ -481,7 +481,6 @@ public final class LargeSegmentSynchronizer {
             return Outcome.contentNotFound();
         }
         if (result instanceof LargeSegmentContentResult.Forbidden) {
-            LOG.error("Large segment {} content fetch was forbidden", slot._name);
             return Outcome.retry(null).withDiagnostics("content", "http_403", 403, null);
         }
         if (result instanceof LargeSegmentContentResult.Cancelled) {
@@ -489,8 +488,8 @@ public final class LargeSegmentSynchronizer {
         }
         if (result instanceof LargeSegmentContentResult.CapacityExceeded) {
             LargeSegmentContentResult.CapacityExceeded capacity = (LargeSegmentContentResult.CapacityExceeded) result;
-            LOG.error("Large segment {} content size {} exceeds the {} byte limit", slot._name, capacity.size(), capacity.limit());
-            return Outcome.success();
+            return Outcome.capacity().withDiagnostics("content",
+                    "capacity_exceeded size=" + capacity.size() + " limit=" + capacity.limit(), null, null);
         }
         if (result instanceof LargeSegmentContentResult.RetryableError) {
             LargeSegmentContentResult.RetryableError error = (LargeSegmentContentResult.RetryableError) result;
@@ -501,10 +500,7 @@ public final class LargeSegmentSynchronizer {
         }
         if (result instanceof LargeSegmentContentResult.Failure
                 && ((LargeSegmentContentResult.Failure) result).statusCode() != null) {
-            if (forceFullOnRetry) {
-                LOG.error("Large segment {} snapshot fetch failed terminally with HTTP {}", slot._name,
-                        ((LargeSegmentContentResult.Failure) result).statusCode());
-            } else {
+            if (!forceFullOnRetry) {
                 LOG.debug("Large segment {} delta fetch failed with HTTP {}; falling back to a snapshot", slot._name,
                         ((LargeSegmentContentResult.Failure) result).statusCode());
             }
@@ -534,11 +530,13 @@ public final class LargeSegmentSynchronizer {
             if (_shutdown.get()) {
                 return;
             }
-            if (outcome._kind == OutcomeKind.TERMINAL) {
+            if (outcome._kind == OutcomeKind.TERMINAL || outcome._kind == OutcomeKind.CAPACITY) {
+                logTerminalOutcome(slot, outcome);
                 startSlotIfIdle(slot);
                 return;
             }
             if (outcome._kind == OutcomeKind.SUCCESS) {
+                slot._lastTerminalDiagnostic = null;
                 slot._consecutiveRetries = 0;
                 slot._backoff.reset();
                 _notFoundLogged.remove(slot._name);
@@ -578,6 +576,16 @@ public final class LargeSegmentSynchronizer {
                 slot._retryTask = _pollExecutor.schedule(() -> retry(slot), delayMs, TimeUnit.MILLISECONDS);
             }
         }
+    }
+
+    private void logTerminalOutcome(Slot slot, Outcome outcome) {
+        String diagnostic = outcome._operation + "|" + outcome._reason + "|" + outcome._statusCode;
+        if (diagnostic.equals(slot._lastTerminalDiagnostic)) {
+            return;
+        }
+        slot._lastTerminalDiagnostic = diagnostic;
+        LOG.error("Large segment {} terminal {} failure: reason={}, status={}", slot._name,
+                outcome._operation, outcome._reason, outcome._statusCode, outcome._cause);
     }
 
     private void retry(Slot slot) {
@@ -663,6 +671,7 @@ public final class LargeSegmentSynchronizer {
         RFD_NOT_FOUND,
         CONTENT_NOT_FOUND,
         TERMINAL,
+        CAPACITY,
         STALE
     }
 
@@ -722,6 +731,10 @@ public final class LargeSegmentSynchronizer {
             return new Outcome(OutcomeKind.TERMINAL, null);
         }
 
+        static Outcome capacity() {
+            return new Outcome(OutcomeKind.CAPACITY, null);
+        }
+
         static Outcome stale() {
             return new Outcome(OutcomeKind.STALE, null);
         }
@@ -757,6 +770,7 @@ public final class LargeSegmentSynchronizer {
         private boolean _running;
         private int _consecutiveRetries;
         private volatile boolean _cancelled;
+        private String _lastTerminalDiagnostic;
         private Trigger _pending;
         private ScheduledFuture<?> _retryTask;
 

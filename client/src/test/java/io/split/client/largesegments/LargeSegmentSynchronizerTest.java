@@ -10,11 +10,15 @@ import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.log4j.Logger;
+import org.apache.log4j.SimpleLayout;
+import org.apache.log4j.WriterAppender;
 import org.junit.Assert;
 import org.junit.Test;
 import org.mockito.Mockito;
 
 import java.io.ByteArrayInputStream;
+import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -683,12 +687,24 @@ public class LargeSegmentSynchronizerTest {
 
     @Test
     public void contentCapacityExceededIsTerminal() throws Exception {
+        Logger logger = Logger.getLogger(LargeSegmentSynchronizer.class);
+        StringWriter output = new StringWriter();
+        WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        logger.addAppender(appender);
         try (Fixture fixture = new Fixture(10000)) {
+            fixture.server.enqueue(new MockResponse().setBody(snapshotDefinitionWithSize(fixture, 134217729L)));
             fixture.server.enqueue(new MockResponse().setBody(snapshotDefinitionWithSize(fixture, 134217729L)));
             fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
             await(() -> fixture.server.getRequestCount() == 1);
-            Thread.sleep(200);
-            Assert.assertEquals(1, fixture.server.getRequestCount());
+            Thread.sleep(100);
+            fixture.synchronizer.sweep();
+            await(() -> fixture.server.getRequestCount() == 2);
+            Thread.sleep(100);
+            Assert.assertEquals(2, fixture.server.getRequestCount());
+            Assert.assertEquals(1, output.toString().split("capacity_exceeded size=134217729 limit=134217728", -1).length - 1);
+        } finally {
+            logger.removeAppender(appender);
+            appender.close();
         }
     }
 

@@ -117,11 +117,7 @@ public class SynchronizerImp implements Synchronizer {
     @Override
     public boolean syncAll() {
         FetchResult fetchResult = _splitFetcher.forceRefresh(new FetchOptions.Builder().flagSetsFilter(_sets).cacheControlHeaders(true).build());
-        boolean success = fetchResult.isSuccess() && _segmentSynchronizationTaskImp.fetchAllSynchronous();
-        if (success) {
-            onDefinitionsChanged();
-        }
-        return success;
+        return fetchResult.isSuccess() && _segmentSynchronizationTaskImp.fetchAllSynchronous();
     }
 
     @Override
@@ -241,7 +237,6 @@ public class SynchronizerImp implements Synchronizer {
 
             regularResult._fetchResult.getSegments().stream()
                     .forEach(segmentName -> forceRefreshSegment(segmentName));
-            onDefinitionsChanged();
             return;
         }
 
@@ -256,7 +251,6 @@ public class SynchronizerImp implements Synchronizer {
             _log.debug(String.format("Refresh completed bypassing the CDN in %s attempts.", withoutCDNAttempts));
             withCDNBypassed._fetchResult.getSegments().stream()
                     .forEach(segmentName -> forceRefreshSegment(segmentName));
-            onDefinitionsChanged();
         } else {
             _log.debug(String.format("No changes fetched after %s attempts with CDN bypassed.", withoutCDNAttempts));
         }
