@@ -137,6 +137,7 @@ import java.net.URISyntaxException;
 import java.security.KeyStore;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.HashSet;
 import java.util.List;
@@ -284,7 +285,7 @@ public class SplitFactoryImpl implements SplitFactory {
         SplitParser splitParser = new SplitParser();
         RuleBasedSegmentParser ruleBasedSegmentParser = new RuleBasedSegmentParser();
         Runnable largeSegmentDefinitionsChanged = _largeSegmentSynchronizer == null ? null
-                : () -> updateLargeSegmentReferences(_largeSegmentSynchronizer, splitCache, ruleBasedSegmentCache);
+                : new LargeSegmentDefinitionReconciler(_largeSegmentSynchronizer, splitCache, ruleBasedSegmentCache);
         // SplitFetcher
         _splitFetcher = buildSplitFetcher(splitCache, splitParser, flagSetsFilter,
                 ruleBasedSegmentParser, ruleBasedSegmentCache, config.isSdkEndpointOverridden(), notifier,
@@ -807,12 +808,29 @@ public class SplitFactoryImpl implements SplitFactory {
                 notifier);
     }
 
-    private static void updateLargeSegmentReferences(LargeSegmentSynchronizer synchronizer,
-                                                      SplitCacheProducer splitCache,
-                                                      RuleBasedSegmentCacheConsumer ruleBasedSegmentCache) {
-        Set<String> references = new HashSet<>(splitCache.getLargeSegments());
-        references.addAll(ruleBasedSegmentCache.getLargeSegments());
-        synchronizer.onDefinitionsChanged(references);
+    static final class LargeSegmentDefinitionReconciler implements Runnable {
+        private final Consumer<Set<String>> _reconciler;
+        private final SplitCacheProducer _splitCache;
+        private final RuleBasedSegmentCacheConsumer _ruleBasedSegmentCache;
+
+        LargeSegmentDefinitionReconciler(LargeSegmentSynchronizer synchronizer, SplitCacheProducer splitCache,
+                                         RuleBasedSegmentCacheConsumer ruleBasedSegmentCache) {
+            this(synchronizer::onDefinitionsChanged, splitCache, ruleBasedSegmentCache);
+        }
+
+        LargeSegmentDefinitionReconciler(Consumer<Set<String>> reconciler, SplitCacheProducer splitCache,
+                                         RuleBasedSegmentCacheConsumer ruleBasedSegmentCache) {
+            _reconciler = reconciler;
+            _splitCache = splitCache;
+            _ruleBasedSegmentCache = ruleBasedSegmentCache;
+        }
+
+        @Override
+        public synchronized void run() {
+            Set<String> references = new HashSet<>(_splitCache.getLargeSegments());
+            references.addAll(_ruleBasedSegmentCache.getLargeSegments());
+            _reconciler.accept(references);
+        }
     }
 
     private SplitFetcher buildSplitFetcher(SplitCacheProducer splitCacheProducer, SplitParser splitParser,

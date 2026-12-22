@@ -141,7 +141,7 @@ public class SynchronizerImp implements Synchronizer {
     }
 
     @Override
-    public void onDefinitionsChanged() {
+    public synchronized void onDefinitionsChanged() {
         if (_largeSegmentDefinitionsChanged != null) {
             try {
                 _largeSegmentDefinitionsChanged.run();

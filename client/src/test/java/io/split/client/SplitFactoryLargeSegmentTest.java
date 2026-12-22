@@ -8,6 +8,8 @@ import io.split.engine.matchers.LargeSegmentMatcher;
 import io.split.engine.matchers.LargeSegmentNotReadyException;
 import io.split.service.CustomHttpModule;
 import io.split.service.SplitHttpClient;
+import io.split.storages.RuleBasedSegmentCacheConsumer;
+import io.split.storages.SplitCacheProducer;
 import io.split.storages.enums.OperationMode;
 import io.split.storages.memory.InMemoryLargeSegmentStorage;
 import org.apache.log4j.Logger;
@@ -25,6 +27,18 @@ import java.io.InputStream;
 import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.net.URL;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 public class SplitFactoryLargeSegmentTest {
     private static final String API_KEY = "large-segments-test";
@@ -124,6 +138,62 @@ public class SplitFactoryLargeSegmentTest {
                 .largeSegments(LargeSegmentsConfig.builder().engine(LargeSegmentsConfig.ENGINE_MEMORY).build())
                 .build();
         assertNoStorage((SplitFactoryImpl) SplitFactoryBuilder.build("localhost", config));
+    }
+
+    /** Covers staleDefinitionCallbacksCannotOvertakeNewerReconciliation. */
+    @Test
+    public void staleDefinitionCallbacksCannotOvertakeNewerReconciliation() throws Exception {
+        SplitCacheProducer splitCache = Mockito.mock(SplitCacheProducer.class);
+        RuleBasedSegmentCacheConsumer ruleBasedSegmentCache = Mockito.mock(RuleBasedSegmentCacheConsumer.class);
+        AtomicInteger collections = new AtomicInteger();
+        AtomicInteger callbacks = new AtomicInteger();
+        CountDownLatch olderCollected = new CountDownLatch(1);
+        CountDownLatch releaseOlder = new CountDownLatch(1);
+        CountDownLatch newerStarted = new CountDownLatch(1);
+        List<Set<String>> reconciliations = new CopyOnWriteArrayList<>();
+        Mockito.when(splitCache.getLargeSegments()).thenAnswer(invocation ->
+                collections.incrementAndGet() == 1 ? Collections.emptySet() : Collections.singleton("new-segment"));
+        Mockito.when(ruleBasedSegmentCache.getLargeSegments()).thenReturn(Collections.emptySet());
+        Consumer<Set<String>> consumer = references -> {
+            int callback = callbacks.incrementAndGet();
+            reconciliations.add(new HashSet<>(references));
+            if (callback == 1) {
+                olderCollected.countDown();
+                try {
+                    if (!releaseOlder.await(2, TimeUnit.SECONDS)) {
+                        throw new AssertionError("timed out waiting to release older callback");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+            }
+        };
+        SplitFactoryImpl.LargeSegmentDefinitionReconciler reconciler =
+                new SplitFactoryImpl.LargeSegmentDefinitionReconciler(consumer, splitCache, ruleBasedSegmentCache);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> older = executor.submit(reconciler);
+            Assert.assertTrue(olderCollected.await(1, TimeUnit.SECONDS));
+            Future<?> newer = executor.submit(() -> {
+                newerStarted.countDown();
+                reconciler.run();
+            });
+            Assert.assertTrue(newerStarted.await(1, TimeUnit.SECONDS));
+            Thread.sleep(100);
+            Assert.assertEquals(1, collections.get());
+            Assert.assertEquals(1, callbacks.get());
+            releaseOlder.countDown();
+            older.get(1, TimeUnit.SECONDS);
+            newer.get(1, TimeUnit.SECONDS);
+            Assert.assertEquals(2, collections.get());
+            Assert.assertEquals(2, callbacks.get());
+            Assert.assertTrue(reconciliations.get(0).isEmpty());
+            Assert.assertEquals(Collections.singleton("new-segment"), reconciliations.get(1));
+        } finally {
+            releaseOlder.countDown();
+            executor.shutdownNow();
+        }
     }
 
     private static void assertNoStorage(SplitFactoryImpl factory) throws Exception {
