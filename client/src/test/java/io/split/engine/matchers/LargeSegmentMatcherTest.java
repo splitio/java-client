@@ -1,6 +1,5 @@
 package io.split.engine.matchers;
 
-import com.google.common.cache.Cache;
 import io.split.client.dtos.Prerequisites;
 import io.split.client.utils.Json;
 import io.split.engine.evaluator.EvaluationContext;
@@ -48,8 +47,9 @@ public class LargeSegmentMatcherTest {
         try {
             assertUnavailable(matcher, null, Labels.LS_ENGINE_MISSING, segment);
             assertUnavailable(matcher, null, Labels.LS_ENGINE_MISSING, segment);
-            assertUnavailable(matcher, context(storage), Labels.LS_NOT_READY, segment);
-            assertUnavailable(matcher, context(storage), Labels.LS_NOT_READY, segment);
+            EvaluationContext context = context(storage);
+            assertUnavailable(matcher, context, Labels.LS_NOT_READY, segment);
+            assertUnavailable(matcher, context, Labels.LS_NOT_READY, segment);
         } finally {
             logger.removeAppender(appender);
             appender.close();
@@ -117,24 +117,13 @@ public class LargeSegmentMatcherTest {
         WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
         logger.addAppender(appender);
         try {
-            LargeSegmentMatcher matcher = new LargeSegmentMatcher(segment);
-            assertUnavailable(matcher, context, Labels.LS_CORRUPT, segment);
-            assertUnavailable(matcher, context, Labels.LS_CORRUPT, segment);
+            assertUnavailable(new LargeSegmentMatcher(segment), context, Labels.LS_CORRUPT, segment);
+            assertUnavailable(new LargeSegmentMatcher(segment), context, Labels.LS_CORRUPT, segment);
         } finally {
             logger.removeAppender(appender);
             appender.close();
         }
         Assert.assertEquals(1, count(output.toString(), "corruption handler failed"));
-    }
-
-    /** Verifies the warning cache remains bounded. */
-    @Test
-    public void warningCacheIsBounded() throws Exception {
-        Cache<String, Boolean> warned = new LargeSegmentMatcher("capacity")._warned;
-        for (int i = 0; i < 1001; i++) {
-            warned.asMap().putIfAbsent("capacity-" + i, Boolean.TRUE);
-        }
-        Assert.assertTrue(warned.size() <= 1000);
     }
 
     @Test

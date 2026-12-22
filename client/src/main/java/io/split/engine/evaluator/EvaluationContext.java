@@ -1,5 +1,7 @@
 package io.split.engine.evaluator;
 
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
 import io.split.storages.LargeSegmentConsumerStorage;
 import io.split.storages.RuleBasedSegmentCacheConsumer;
 import io.split.storages.SegmentCacheConsumer;
@@ -14,6 +16,7 @@ public class EvaluationContext {
     private final RuleBasedSegmentCacheConsumer _ruleBasedSegmentCacheConsumer;
     private final LargeSegmentConsumerStorage _largeSegmentStorage;
     private final Consumer<String> _largeSegmentCorruptionHandler;
+    private final Cache<String, Boolean> _largeSegmentWarnings = CacheBuilder.newBuilder().maximumSize(1000).build();
 
     public EvaluationContext(Evaluator evaluator, SegmentCacheConsumer segmentCacheConsumer,
                              RuleBasedSegmentCacheConsumer ruleBasedSegmentCacheConsumer) {
@@ -52,6 +55,15 @@ public class EvaluationContext {
 
     public LargeSegmentConsumerStorage getLargeSegmentStorage() {
         return _largeSegmentStorage;
+    }
+
+    /** Returns true only for the first segment-and-label warning in this evaluator scope. */
+    public boolean markLargeSegmentWarning(String segment, String label) {
+        return _largeSegmentWarnings.asMap().putIfAbsent(segment + '\0' + label, Boolean.TRUE) == null;
+    }
+
+    int largeSegmentWarningCount() {
+        return (int) _largeSegmentWarnings.size();
     }
 
     /** Returns the callback used to request a full resync after corrupt evaluation, if configured. */

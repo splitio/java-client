@@ -18,7 +18,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
  */
 public class LargeSegmentMatcher implements Matcher {
     private static final Logger _log = LoggerFactory.getLogger(LargeSegmentMatcher.class);
-    final Cache<String, Boolean> _warned = CacheBuilder.newBuilder().maximumSize(1000).build();
+    private final Cache<String, Boolean> _fallbackWarnings = CacheBuilder.newBuilder().maximumSize(1000).build();
 
     private final String _largeSegmentName;
 
@@ -29,7 +29,7 @@ public class LargeSegmentMatcher implements Matcher {
     @Override
     public boolean match(Object matchValue, String bucketingKey, Map<String, Object> attributes, EvaluationContext evaluationContext) {
         if (evaluationContext == null || evaluationContext.getLargeSegmentStorage() == null) {
-            warnOnce(Labels.LS_ENGINE_MISSING);
+            warnOnce(evaluationContext, Labels.LS_ENGINE_MISSING);
             throw new LargeSegmentNotReadyException(_largeSegmentName, Labels.LS_ENGINE_MISSING);
         }
         String key = matchValue instanceof String ? (String) matchValue : null;
@@ -39,39 +39,45 @@ public class LargeSegmentMatcher implements Matcher {
             case CAPACITY_EXCEEDED:
                 throw new LargeSegmentNotReadyException(_largeSegmentName, Labels.LS_CAPACITY_EXCEEDED);
             case NOT_READY:
-                warnOnce(Labels.LS_NOT_READY);
+                warnOnce(evaluationContext, Labels.LS_NOT_READY);
                 throw new LargeSegmentNotReadyException(_largeSegmentName, Labels.LS_NOT_READY);
             case CORRUPT:
                 if (evaluationContext.getLargeSegmentCorruptionHandler() != null) {
                     try {
                         evaluationContext.getLargeSegmentCorruptionHandler().accept(_largeSegmentName);
                     } catch (RuntimeException e) {
-                        warnHandlerFailureOnce(e);
+                        warnHandlerFailureOnce(evaluationContext, e);
                     }
                 }
-                warnOnce(Labels.LS_CORRUPT);
+                warnOnce(evaluationContext, Labels.LS_CORRUPT);
                 throw new LargeSegmentNotReadyException(_largeSegmentName, Labels.LS_CORRUPT);
             case EMPTY:
                 return false;
             case VALID:
                 return result.isMember();
             default:
-                warnOnce(Labels.LS_NOT_READY);
+                warnOnce(evaluationContext, Labels.LS_NOT_READY);
                 throw new LargeSegmentNotReadyException(_largeSegmentName, Labels.LS_NOT_READY);
         }
     }
 
-    private void warnHandlerFailureOnce(RuntimeException error) {
-        if (_warned.asMap().putIfAbsent(_largeSegmentName + '\0' + "corruption_handler_failed", Boolean.TRUE) == null) {
+    private void warnHandlerFailureOnce(EvaluationContext evaluationContext, RuntimeException error) {
+        if (shouldWarn(evaluationContext, "corruption_handler_failed")) {
             _log.warn("Large segment '{}' corruption handler failed; evaluation will return {}.",
                     _largeSegmentName, Labels.LS_CORRUPT, error);
         }
     }
 
-    private void warnOnce(String label) {
-        if (_warned.asMap().putIfAbsent(_largeSegmentName + '\0' + label, Boolean.TRUE) == null) {
+    private void warnOnce(EvaluationContext evaluationContext, String label) {
+        if (shouldWarn(evaluationContext, label)) {
             _log.warn("Large segment '{}' evaluation is unavailable with label {}.", _largeSegmentName, label);
         }
+    }
+
+    private boolean shouldWarn(EvaluationContext evaluationContext, String label) {
+        return evaluationContext == null
+                ? _fallbackWarnings.asMap().putIfAbsent(_largeSegmentName + '\0' + label, Boolean.TRUE) == null
+                : evaluationContext.markLargeSegmentWarning(_largeSegmentName, label);
     }
 
     public String getLargeSegmentName() {

@@ -58,6 +58,17 @@ public class LargeSegmentEvaluatorTest {
         _fallbackTreatmentCalculator = Mockito.mock(FallbackTreatmentCalculator.class);
     }
 
+    /** Verifies evaluator-scoped warning deduplication remains bounded. */
+    @Test
+    public void largeSegmentWarningCacheIsBounded() {
+        EvaluationContext context = new EvaluationContext(Mockito.mock(Evaluator.class), _segmentCache,
+                _ruleBasedSegmentCache, _largeSegmentStorage);
+        for (int i = 0; i < 1001; i++) {
+            Assert.assertTrue(context.markLargeSegmentWarning("capacity-" + i, "label"));
+        }
+        Assert.assertTrue(context.largeSegmentWarningCount() <= 1000);
+    }
+
     @Test
     public void unavailableStatesReturnControlWithTheirLabelsAndChangeNumber() {
         assertUnavailable(LargeSegmentConsumerStorage.State.NOT_READY, Labels.LS_NOT_READY);
