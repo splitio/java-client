@@ -487,11 +487,20 @@ public class LargeSegmentSynchronizerTest {
 
     @Test
     public void forbiddenDefinitionRetries() throws Exception {
+        Logger logger = Logger.getLogger(LargeSegmentSynchronizer.class);
+        StringWriter output = new StringWriter();
+        WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        logger.addAppender(appender);
         try (Fixture fixture = new Fixture(10000)) {
             fixture.server.enqueue(new MockResponse().setResponseCode(403));
             fixture.server.enqueue(new MockResponse().setResponseCode(304));
             fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
             await(() -> fixture.server.getRequestCount() == 2);
+            Thread.sleep(100);
+            Assert.assertEquals(1, output.toString().split("seg rfd request was forbidden", -1).length - 1);
+        } finally {
+            logger.removeAppender(appender);
+            appender.close();
         }
     }
 
@@ -802,14 +811,51 @@ public class LargeSegmentSynchronizerTest {
     }
 
     @Test
+    public void terminalFailureLogsOmitExceptionCauses() throws Exception {
+        Logger logger = Logger.getLogger(LargeSegmentSynchronizer.class);
+        StringWriter output = new StringWriter();
+        WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        logger.addAppender(appender);
+        try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(1), upperBound -> 1)) {
+            String definition = "{\"v\":2,\"t\":\"LS_NEW_DEFINITION\",\"cn\":1,\"sn\":{\"u\":\""
+                    + "http://user:secret@example.com/%zz?token=secret"
+                    + "\",\"f\":0,\"c\":0,\"k\":1},\"dl\":[]}";
+            for (int i = 0; i < 10; i++) {
+                fixture.server.enqueue(new MockResponse().setBody(definition));
+            }
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.server.getRequestCount() == 10);
+            Thread.sleep(100);
+            String log = output.toString();
+            Assert.assertTrue(log.contains("invalid_url"));
+            Assert.assertFalse(log.contains("secret"));
+            Assert.assertFalse(log.contains("example.com"));
+        } finally {
+            logger.removeAppender(appender);
+            appender.close();
+        }
+    }
+
+    @Test
     public void capacityAdmissionFailureDoesNotDownloadOrRetryImmediately() throws Exception {
+        Logger logger = Logger.getLogger(InMemoryLargeSegmentStorage.class);
+        StringWriter output = new StringWriter();
+        WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        logger.addAppender(appender);
         try (Fixture fixture = new Fixture(10000)) {
+            fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/unused", 2)));
             fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/unused", 2)));
             fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
             await(() -> fixture.storage.contains("seg", "a").state()
                     == LargeSegmentConsumerStorage.State.CAPACITY_EXCEEDED);
-            Thread.sleep(200);
-            Assert.assertEquals(1, fixture.server.getRequestCount());
+            fixture.synchronizer.sweep();
+            await(() -> fixture.server.getRequestCount() == 2);
+            Thread.sleep(100);
+            Assert.assertEquals(2, fixture.server.getRequestCount());
+            Assert.assertEquals(1, output.toString().split("requires 2 keys, exceeding memory cap 1", -1).length - 1);
+        } finally {
+            logger.removeAppender(appender);
+            appender.close();
         }
     }
 

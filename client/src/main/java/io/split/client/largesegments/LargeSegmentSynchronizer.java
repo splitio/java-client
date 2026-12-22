@@ -541,6 +541,7 @@ public final class LargeSegmentSynchronizer {
         }
         synchronized (slot._lock) {
             slot._running = false;
+            logForbiddenOutcome(slot, outcome);
             if (slot._cancelled) {
                 _storage.remove(slot._name);
                 _slots.remove(slot._name, slot);
@@ -555,6 +556,7 @@ public final class LargeSegmentSynchronizer {
                 return;
             }
             if (outcome._kind == OutcomeKind.SUCCESS) {
+                slot._lastForbiddenDiagnostic = null;
                 slot._lastTerminalDiagnostic = null;
                 slot._consecutiveRetries = 0;
                 slot._backoff.reset();
@@ -573,7 +575,7 @@ public final class LargeSegmentSynchronizer {
                 slot._pending = null;
                 LOG.error("Large segment {} reached {} consecutive failures; pausing retries until the next trigger; "
                                 + "last operation={}, reason={}, status={}", slot._name, MAX_CONSECUTIVE_RETRIES,
-                        outcome._operation, outcome._reason, outcome._statusCode, outcome._cause);
+                        outcome._operation, outcome._reason, outcome._statusCode);
                 return;
             }
 
@@ -597,6 +599,18 @@ public final class LargeSegmentSynchronizer {
         }
     }
 
+    private void logForbiddenOutcome(Slot slot, Outcome outcome) {
+        if (outcome._statusCode == null || outcome._statusCode != 403) {
+            return;
+        }
+        String diagnostic = outcome._operation + "|" + outcome._reason;
+        if (diagnostic.equals(slot._lastForbiddenDiagnostic)) {
+            return;
+        }
+        slot._lastForbiddenDiagnostic = diagnostic;
+        LOG.error("Large segment {} {} request was forbidden", slot._name, outcome._operation);
+    }
+
     private void logTerminalOutcome(Slot slot, Outcome outcome) {
         String diagnostic = outcome._operation + "|" + outcome._reason + "|" + outcome._statusCode;
         if (diagnostic.equals(slot._lastTerminalDiagnostic)) {
@@ -604,7 +618,7 @@ public final class LargeSegmentSynchronizer {
         }
         slot._lastTerminalDiagnostic = diagnostic;
         LOG.error("Large segment {} terminal {} failure: reason={}, status={}", slot._name,
-                outcome._operation, outcome._reason, outcome._statusCode, outcome._cause);
+                outcome._operation, outcome._reason, outcome._statusCode);
     }
 
     private void retry(Slot slot) {
@@ -789,6 +803,7 @@ public final class LargeSegmentSynchronizer {
         private boolean _running;
         private int _consecutiveRetries;
         private volatile boolean _cancelled;
+        private String _lastForbiddenDiagnostic;
         private String _lastTerminalDiagnostic;
         private Trigger _pending;
         private ScheduledFuture<?> _retryTask;

@@ -33,6 +33,7 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
     private final Object _writerLock = new Object();
     private final long _maxKeys;
     private long _totalKeys;
+    private final ConcurrentHashMap<String, String> _capacityLogDiagnostics = new ConcurrentHashMap<>();
 
     public InMemoryLargeSegmentStorage(long maxKeys) {
         if (maxKeys < 0) {
@@ -125,6 +126,7 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
             Generation generation = new Generation(State.VALID, targetCn, candidate._keys, candidate._offsets);
             start._slot.set(generation);
             _totalKeys += candidate.keyCount() - previousCount;
+            _capacityLogDiagnostics.remove(name);
             return new Committed(targetCn, candidate.keyCount());
         }
     }
@@ -173,6 +175,7 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
             Generation generation = new Generation(State.VALID, targetCn, candidate._keys, candidate._offsets);
             start._slot.set(generation);
             _totalKeys += candidate.keyCount() - previousCount;
+            _capacityLogDiagnostics.remove(name);
             return new Committed(targetCn, candidate.keyCount());
         }
     }
@@ -187,6 +190,7 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
             int previousCount = keyCount(start._generation);
             start._slot.set(new Generation(State.EMPTY, cn, NO_KEYS, NO_OFFSETS));
             _totalKeys -= previousCount;
+            _capacityLogDiagnostics.remove(name);
             return new Committed(cn, 0);
         }
     }
@@ -200,6 +204,7 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
 
     @Override
     public void remove(String name) {
+        _capacityLogDiagnostics.remove(name);
         synchronized (_writerLock) {
             AtomicReference<Generation> removed = _segments.remove(name);
             if (removed != null) {
@@ -248,7 +253,10 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
     }
 
     private void logCapacityExceeded(String name, long requestedKeys) {
-        _log.error("Large segment {} requires {} keys, exceeding memory cap {}", name, requestedKeys, _maxKeys);
+        String diagnostic = requestedKeys + "|" + _maxKeys;
+        if (!diagnostic.equals(_capacityLogDiagnostics.put(name, diagnostic))) {
+            _log.error("Large segment {} requires {} keys, exceeding memory cap {}", name, requestedKeys, _maxKeys);
+        }
     }
 
     private static void closeDeltaStreams(String name, List<DeltaHop> orderedHops) {
