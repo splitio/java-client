@@ -117,8 +117,9 @@ public class LargeSegmentMatcherTest {
         WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
         logger.addAppender(appender);
         try {
-            assertUnavailable(new LargeSegmentMatcher(segment), context, Labels.LS_CORRUPT, segment);
-            assertUnavailable(new LargeSegmentMatcher(segment), context, Labels.LS_CORRUPT, segment);
+            LargeSegmentMatcher matcher = new LargeSegmentMatcher(segment);
+            assertUnavailable(matcher, context, Labels.LS_CORRUPT, segment);
+            assertUnavailable(matcher, context, Labels.LS_CORRUPT, segment);
         } finally {
             logger.removeAppender(appender);
             appender.close();
@@ -129,7 +130,7 @@ public class LargeSegmentMatcherTest {
     /** Verifies the warning cache remains bounded. */
     @Test
     public void warningCacheIsBounded() throws Exception {
-        Cache<String, Boolean> warned = LargeSegmentMatcher.WARNED;
+        Cache<String, Boolean> warned = new LargeSegmentMatcher("capacity")._warned;
         for (int i = 0; i < 1001; i++) {
             warned.asMap().putIfAbsent("capacity-" + i, Boolean.TRUE);
         }

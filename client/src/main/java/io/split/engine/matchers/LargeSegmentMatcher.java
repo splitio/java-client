@@ -18,7 +18,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
  */
 public class LargeSegmentMatcher implements Matcher {
     private static final Logger _log = LoggerFactory.getLogger(LargeSegmentMatcher.class);
-    static final Cache<String, Boolean> WARNED = CacheBuilder.newBuilder().maximumSize(1000).build();
+    final Cache<String, Boolean> _warned = CacheBuilder.newBuilder().maximumSize(1000).build();
 
     private final String _largeSegmentName;
 
@@ -62,14 +62,14 @@ public class LargeSegmentMatcher implements Matcher {
     }
 
     private void warnHandlerFailureOnce(RuntimeException error) {
-        if (WARNED.asMap().putIfAbsent(_largeSegmentName + '\0' + "corruption_handler_failed", Boolean.TRUE) == null) {
+        if (_warned.asMap().putIfAbsent(_largeSegmentName + '\0' + "corruption_handler_failed", Boolean.TRUE) == null) {
             _log.warn("Large segment '{}' corruption handler failed; evaluation will return {}.",
                     _largeSegmentName, Labels.LS_CORRUPT, error);
         }
     }
 
     private void warnOnce(String label) {
-        if (WARNED.asMap().putIfAbsent(_largeSegmentName + '\0' + label, Boolean.TRUE) == null) {
+        if (_warned.asMap().putIfAbsent(_largeSegmentName + '\0' + label, Boolean.TRUE) == null) {
             _log.warn("Large segment '{}' evaluation is unavailable with label {}.", _largeSegmentName, label);
         }
     }
