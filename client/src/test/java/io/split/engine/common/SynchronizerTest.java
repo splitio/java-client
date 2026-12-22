@@ -1,14 +1,27 @@
 package io.split.engine.common;
 
+import io.split.auth.Grant;
+import io.split.auth.TokenSource;
 import io.split.client.events.EventsTask;
 import io.split.client.impressions.ImpressionsManager;
 import io.split.client.impressions.UniqueKeysTracker;
 import io.split.client.interceptors.FlagSetsFilter;
 import io.split.client.interceptors.FlagSetsFilterImpl;
+import io.split.client.lifecycle.SdkEventsNotifier;
+import io.split.client.largesegments.LargeSegmentContentClient;
+import io.split.client.largesegments.LargeSegmentHttpClient;
+import io.split.client.largesegments.LargeSegmentRfdClient;
+import io.split.client.largesegments.LargeSegmentSynchronizer;
 import io.split.engine.segments.SegmentChangeFetcher;
 import io.split.engine.segments.SegmentSynchronizationTaskImp;
 import io.split.storages.*;
 import io.split.storages.memory.InMemoryCacheImp;
+import io.split.storages.memory.InMemoryLargeSegmentStorage;
+import okhttp3.mockwebserver.Dispatcher;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
 import io.split.engine.experiments.FetchResult;
 import io.split.engine.experiments.SplitFetcherImp;
 import io.split.engine.experiments.SplitSynchronizationTask;
@@ -26,6 +39,8 @@ import org.mockito.internal.matchers.Any;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -96,6 +111,55 @@ public class SynchronizerTest {
 
         Assert.assertEquals(1, notifications.get());
         Mockito.verify(_splitFetcher, Mockito.never()).forceRefresh(Mockito.anyObject());
+    }
+
+    @Test
+    public void onDefinitionsChangedMergesSplitAndRuleBasedLargeSegments() throws Exception {
+        MockWebServer server = new MockWebServer();
+        server.start();
+        server.setDispatcher(new Dispatcher() {
+            @Override
+            public MockResponse dispatch(RecordedRequest request) {
+                return new MockResponse().setResponseCode(304);
+            }
+        });
+        TokenSource tokens = Mockito.mock(TokenSource.class);
+        Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null));
+        LargeSegmentHttpClient httpClient = new LargeSegmentHttpClient(HttpClients.custom()
+                .disableAutomaticRetries().disableContentCompression().disableRedirectHandling().build(), tokens);
+        InMemoryLargeSegmentStorage storage = Mockito.spy(new InMemoryLargeSegmentStorage(10));
+        LargeSegmentSynchronizer coordinator = new LargeSegmentSynchronizer(storage,
+                new LargeSegmentRfdClient(server.url("/").uri(), httpClient),
+                new LargeSegmentContentClient(httpClient), httpClient, 1, 2, 10000, null);
+        try {
+            Mockito.when(_splitCacheProducer.getLargeSegments()).thenReturn(Collections.emptySet());
+            new SynchronizerImp(_splitTasks, _splitFetcher, _splitCacheProducer, _segmentCacheProducer,
+                    _ruleBasedSegmentCacheProducer, 50, 10, 5, new HashSet<>(), SdkEventsNotifier.NOOP, coordinator)
+                    .onDefinitionsChanged();
+
+            RuleBasedSegmentCache ruleBasedSegmentCache = Mockito.mock(RuleBasedSegmentCache.class);
+            Mockito.when(_splitCacheProducer.getLargeSegments()).thenReturn(Stream.of("fromSplit").collect(Collectors.toSet()));
+            Mockito.when(ruleBasedSegmentCache.getLargeSegments()).thenReturn(Stream.of("fromRbs").collect(Collectors.toSet()));
+            SynchronizerImp synchronizer = new SynchronizerImp(_splitTasks, _splitFetcher, _splitCacheProducer,
+                    _segmentCacheProducer, ruleBasedSegmentCache, 50, 10, 5, new HashSet<>(),
+                    SdkEventsNotifier.NOOP, coordinator);
+            synchronizer.onDefinitionsChanged();
+            Mockito.verify(storage, Mockito.timeout(1000).atLeast(2)).changeNumber("fromSplit");
+            Mockito.verify(storage, Mockito.timeout(1000).atLeast(2)).changeNumber("fromRbs");
+            synchronizer.sweepLargeSegments();
+
+            List<String> paths = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                RecordedRequest request = server.takeRequest(1, java.util.concurrent.TimeUnit.SECONDS);
+                Assert.assertNotNull(request);
+                paths.add(request.getPath());
+            }
+            Assert.assertEquals(2, Collections.frequency(paths, "/v2/largeSegmentDefinition/fromSplit"));
+            Assert.assertEquals(2, Collections.frequency(paths, "/v2/largeSegmentDefinition/fromRbs"));
+        } finally {
+            coordinator.shutdown();
+            server.shutdown();
+        }
     }
 
     @Test
