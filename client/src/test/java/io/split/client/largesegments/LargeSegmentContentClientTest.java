@@ -433,6 +433,11 @@ public class LargeSegmentContentClientTest {
                     });
 
             Assert.assertTrue(result instanceof LargeSegmentContentResult.Cancelled);
+            LargeSegmentContentResult errorResult = client(server, apache).download(
+                    file(server.url("/content").uri(), content, 0, hash(content)), () -> {
+                        throw new AssertionError("cancellation error");
+                    });
+            Assert.assertTrue(errorResult instanceof LargeSegmentContentResult.Cancelled);
             Assert.assertEquals(0, server.getRequestCount());
             server.shutdown();
         }

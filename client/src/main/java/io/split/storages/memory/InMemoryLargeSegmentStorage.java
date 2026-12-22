@@ -33,7 +33,8 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
     private final Object _writerLock = new Object();
     private final long _maxKeys;
     private long _totalKeys;
-    private final ConcurrentHashMap<String, String> _capacityLogDiagnostics = new ConcurrentHashMap<>();
+    static final int CAPACITY_LOG_CACHE_SIZE = 1000;
+    final ConcurrentHashMap<String, String> _capacityLogDiagnostics = new ConcurrentHashMap<>();
 
     public InMemoryLargeSegmentStorage(long maxKeys) {
         if (maxKeys < 0) {
@@ -254,6 +255,9 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
 
     private void logCapacityExceeded(String name, long requestedKeys) {
         String diagnostic = requestedKeys + "|" + _maxKeys;
+        if (!_capacityLogDiagnostics.containsKey(name) && _capacityLogDiagnostics.size() >= CAPACITY_LOG_CACHE_SIZE) {
+            _capacityLogDiagnostics.remove(_capacityLogDiagnostics.keys().nextElement());
+        }
         if (!diagnostic.equals(_capacityLogDiagnostics.put(name, diagnostic))) {
             _log.error("Large segment {} requires {} keys, exceeding memory cap {}", name, requestedKeys, _maxKeys);
         }

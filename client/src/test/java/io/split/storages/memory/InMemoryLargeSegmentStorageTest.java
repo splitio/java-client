@@ -2,6 +2,7 @@ package io.split.storages.memory;
 
 import io.split.storages.LargeSegmentConsumerStorage;
 import io.split.storages.LargeSegmentProducerStorage;
+import org.apache.log4j.Level;
 import org.apache.log4j.Logger;
 import org.apache.log4j.SimpleLayout;
 import org.apache.log4j.WriterAppender;
@@ -310,6 +311,22 @@ public class InMemoryLargeSegmentStorageTest {
         assertInvalid(storage.applyDeltaChain("absent", -1, 1, Collections.singletonList(
                 new LargeSegmentProducerStorage.DeltaHop(-1, 1, unread))), LargeSegmentProducerStorage.DELTA_INVALID);
         Assert.assertEquals(1, unread._closeCalls);
+    }
+
+    @Test
+    public void capacityLogDiagnosticsAreBounded() {
+        Logger logger = Logger.getLogger(InMemoryLargeSegmentStorage.class);
+        Level previous = logger.getLevel();
+        logger.setLevel(Level.OFF);
+        try {
+            InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(0);
+            for (int i = 0; i <= InMemoryLargeSegmentStorage.CAPACITY_LOG_CACHE_SIZE; i++) {
+                Assert.assertFalse(storage.canAdmit("segment-" + i, 1));
+            }
+            Assert.assertTrue(storage._capacityLogDiagnostics.size() <= InMemoryLargeSegmentStorage.CAPACITY_LOG_CACHE_SIZE);
+        } finally {
+            logger.setLevel(previous);
+        }
     }
 
     @Test

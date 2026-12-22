@@ -94,6 +94,7 @@ public class SynchronizerTest {
         Mockito.verify(_segmentFetcher, Mockito.times(1)).fetchAllSynchronous();
     }
 
+    /** Covers already-satisfied large-segment reconciliation. */
     @Test
     public void alreadySatisfiedRefreshStillReconcilesLargeSegments() {
         Mockito.when(_splitCacheProducer.getChangeNumber()).thenReturn(5L);
@@ -113,6 +114,7 @@ public class SynchronizerTest {
         Mockito.verify(_splitFetcher, Mockito.never()).forceRefresh(Mockito.anyObject());
     }
 
+    /** Covers shared callback use and failure containment. */
     @Test
     public void sharedDefinitionCallbackIsUsedAndContained() {
         Runnable callback = Mockito.mock(Runnable.class);
@@ -128,6 +130,7 @@ public class SynchronizerTest {
         Mockito.verify(_splitCacheProducer, Mockito.never()).getLargeSegments();
     }
 
+    /** Covers merged flag and rule-based large-segment references. */
     @Test
     public void onDefinitionsChangedMergesSplitAndRuleBasedLargeSegments() throws Exception {
         MockWebServer server = new MockWebServer();

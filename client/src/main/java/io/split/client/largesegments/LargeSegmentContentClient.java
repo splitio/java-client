@@ -224,8 +224,9 @@ public final class LargeSegmentContentClient {
     private static boolean isCancelled(BooleanSupplier cancelled) {
         try {
             return cancelled.getAsBoolean();
-        } catch (RuntimeException e) {
-            LOG.warn("Large segment content download cancelled because the cancellation callback failed", e);
+        } catch (Throwable e) {
+            LOG.warn("Large segment content download cancelled because the cancellation callback failed: {}",
+                    e.getClass().getSimpleName());
             return true;
         }
     }
