@@ -1,5 +1,6 @@
 package io.split.engine.matchers;
 
+import com.google.common.cache.Cache;
 import io.split.client.dtos.Prerequisites;
 import io.split.client.utils.Json;
 import io.split.engine.evaluator.EvaluationContext;
@@ -18,6 +19,7 @@ import org.junit.Test;
 import org.mockito.Mockito;
 
 import java.io.StringWriter;
+import java.lang.reflect.Field;
 import java.util.Arrays;
 import java.util.Collections;
 
@@ -120,6 +122,18 @@ public class LargeSegmentMatcherTest {
             appender.close();
         }
         Assert.assertEquals(1, count(output.toString(), "corruption handler failed"));
+    }
+
+    @Test
+    public void warningCacheIsBounded() throws Exception {
+        Field warnedField = LargeSegmentMatcher.class.getDeclaredField("WARNED");
+        warnedField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Cache<String, Boolean> warned = (Cache<String, Boolean>) warnedField.get(null);
+        for (int i = 0; i < 1001; i++) {
+            warned.asMap().putIfAbsent("capacity-" + i, Boolean.TRUE);
+        }
+        Assert.assertTrue(warned.size() <= 1000);
     }
 
     @Test

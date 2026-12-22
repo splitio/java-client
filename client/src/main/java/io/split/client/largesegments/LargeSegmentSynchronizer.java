@@ -14,7 +14,6 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -45,6 +44,7 @@ public final class LargeSegmentSynchronizer {
     private final ScheduledExecutorService _pollExecutor;
     private final long _pollingIntervalMs;
     private final LongUnaryOperator _jitter;
+    private final boolean _disabled;
     private final ConcurrentHashMap<String, Slot> _slots = new ConcurrentHashMap<>();
     private final Set<String> _notFoundLogged = ConcurrentHashMap.newKeySet();
     private final Object _lifecycleLock = new Object();
@@ -79,27 +79,37 @@ public final class LargeSegmentSynchronizer {
                              long pollingIntervalMs,
                              ThreadFactory threadFactory,
                              LongUnaryOperator jitter) {
-        _storage = Objects.requireNonNull(storage, "storage");
-        _rfdClient = Objects.requireNonNull(rfdClient, "rfdClient");
-        _contentClient = Objects.requireNonNull(contentClient, "contentClient");
-        _httpClient = Objects.requireNonNull(httpClient, "httpClient");
-        Objects.requireNonNull(jitter, "jitter");
+        _storage = storage;
+        _rfdClient = rfdClient;
+        _contentClient = contentClient;
+        _httpClient = httpClient;
+        _jitter = jitter;
+        _disabled = storage == null || rfdClient == null || contentClient == null || httpClient == null || jitter == null;
         int syncLimit = Math.max(1, maxConcurrentSyncs);
         int fetchLimit = Math.max(1, maxConcurrentFetches);
         long intervalMs = Math.max(1, pollingIntervalMs);
         if (syncLimit != maxConcurrentSyncs || fetchLimit != maxConcurrentFetches || intervalMs != pollingIntervalMs) {
             LOG.warn("Large segment concurrency and polling limits were clamped to safe minimum values");
         }
+        _pollingIntervalMs = intervalMs;
+        if (_disabled) {
+            LOG.warn("Large segment coordinator is disabled because required dependencies are missing");
+            _rfdExecutor = null;
+            _syncExecutor = null;
+            _pollExecutor = null;
+            return;
+        }
         ThreadFactory actualThreadFactory = namedDaemonThreadFactory(threadFactory);
         _rfdExecutor = Executors.newFixedThreadPool(fetchLimit, actualThreadFactory);
         _syncExecutor = Executors.newFixedThreadPool(syncLimit, actualThreadFactory);
         _pollExecutor = Executors.newSingleThreadScheduledExecutor(actualThreadFactory);
-        _pollingIntervalMs = intervalMs;
-        _jitter = jitter;
     }
 
     /** Applies added and removed flag/RBS references without blocking the caller. */
     public void onDefinitionsChanged(Set<String> referencedNames) {
+        if (_disabled) {
+            return;
+        }
         if (referencedNames == null) {
             LOG.warn("Ignoring a null large-segment reference set");
             return;
@@ -131,7 +141,7 @@ public final class LargeSegmentSynchronizer {
 
     /** Triggers a conditional synchronization of every currently referenced segment. */
     public void sweep() {
-        if (_shutdown.get()) {
+        if (_disabled || _shutdown.get()) {
             return;
         }
         for (String name : references()) {
@@ -141,7 +151,7 @@ public final class LargeSegmentSynchronizer {
 
     private void triggerIfReferenced(String name) {
         synchronized (_lifecycleLock) {
-            if (!_shutdown.get() && _references.contains(name)) {
+            if (!_disabled && !_shutdown.get() && _references.contains(name)) {
                 trigger(name, UNKNOWN_TARGET_CN, false);
             }
         }
@@ -149,7 +159,7 @@ public final class LargeSegmentSynchronizer {
 
     /** Sweeps references after a token refresh only while polling is active. */
     public void onTokenRefresh() {
-        if (_polling.get()) {
+        if (!_disabled && _polling.get()) {
             sweep();
         }
     }
@@ -157,7 +167,7 @@ public final class LargeSegmentSynchronizer {
     /** Schedules a full snapshot for a corrupt referenced segment without a since parameter. */
     public void onCorrupt(String name) {
         synchronized (_lifecycleLock) {
-            if (!_shutdown.get() && _references.contains(name)) {
+            if (!_disabled && !_shutdown.get() && _references.contains(name)) {
                 trigger(name, UNKNOWN_TARGET_CN, true);
             }
         }
@@ -165,6 +175,9 @@ public final class LargeSegmentSynchronizer {
 
     /** Starts staggered periodic synchronization with an immediate first sweep. */
     public void startPolling() {
+        if (_disabled) {
+            return;
+        }
         synchronized (_lifecycleLock) {
             if (_shutdown.get() || _pollingTask != null) {
                 return;
@@ -177,6 +190,9 @@ public final class LargeSegmentSynchronizer {
 
     /** Stops future polling ticks while allowing active synchronizations to finish. */
     public void stopPolling() {
+        if (_disabled) {
+            return;
+        }
         synchronized (_lifecycleLock) {
             _polling.set(false);
             if (_pollingTask != null) {
@@ -188,6 +204,9 @@ public final class LargeSegmentSynchronizer {
 
     /** Cancels pending work and closes the large-segment HTTP client. */
     public void shutdown() {
+        if (_disabled) {
+            return;
+        }
         if (!_shutdown.compareAndSet(false, true)) {
             return;
         }

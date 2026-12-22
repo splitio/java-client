@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongUnaryOperator;
+import java.util.function.Supplier;
 
 /** Tests for {@link LargeSegmentSynchronizer}. */
 public class LargeSegmentSynchronizerTest {
@@ -780,22 +781,23 @@ public class LargeSegmentSynchronizerTest {
     }
 
     @Test
-    public void requiredConstructorDependenciesAreRejectedEagerly() throws Exception {
+    public void missingConstructorDependenciesCreateInertCoordinator() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
-            assertRejectsNullDependency(() -> new LargeSegmentSynchronizer(null,
+            assertInertCoordinator(() -> new LargeSegmentSynchronizer(null,
                     new LargeSegmentRfdClient(fixture.server.url("/").uri(), fixture.httpClient),
                     new LargeSegmentContentClient(fixture.httpClient), fixture.httpClient, 1, 1, 10000, null));
-            assertRejectsNullDependency(() -> new LargeSegmentSynchronizer(fixture.storage, null,
+            assertInertCoordinator(() -> new LargeSegmentSynchronizer(fixture.storage, null,
                     new LargeSegmentContentClient(fixture.httpClient), fixture.httpClient, 1, 1, 10000, null));
-            assertRejectsNullDependency(() -> new LargeSegmentSynchronizer(fixture.storage,
+            assertInertCoordinator(() -> new LargeSegmentSynchronizer(fixture.storage,
                     new LargeSegmentRfdClient(fixture.server.url("/").uri(), fixture.httpClient),
                     null, fixture.httpClient, 1, 1, 10000, null));
-            assertRejectsNullDependency(() -> new LargeSegmentSynchronizer(fixture.storage,
+            assertInertCoordinator(() -> new LargeSegmentSynchronizer(fixture.storage,
                     new LargeSegmentRfdClient(fixture.server.url("/").uri(), fixture.httpClient),
                     new LargeSegmentContentClient(fixture.httpClient), null, 1, 1, 10000, null));
-            assertRejectsNullDependency(() -> new LargeSegmentSynchronizer(fixture.storage,
+            assertInertCoordinator(() -> new LargeSegmentSynchronizer(fixture.storage,
                     new LargeSegmentRfdClient(fixture.server.url("/").uri(), fixture.httpClient),
                     new LargeSegmentContentClient(fixture.httpClient), fixture.httpClient, 1, 1, 10000, null, null));
+            Assert.assertEquals(0, fixture.server.getRequestCount());
         }
     }
 
@@ -811,13 +813,15 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
-    private static void assertRejectsNullDependency(Runnable constructor) {
-        try {
-            constructor.run();
-            Assert.fail("Expected NullPointerException");
-        } catch (NullPointerException expected) {
-            // Required dependencies are rejected before executor creation.
-        }
+    private static void assertInertCoordinator(Supplier<LargeSegmentSynchronizer> constructor) {
+        LargeSegmentSynchronizer coordinator = constructor.get();
+        coordinator.onDefinitionsChanged(Collections.singleton("seg"));
+        coordinator.sweep();
+        coordinator.onCorrupt("seg");
+        coordinator.onTokenRefresh();
+        coordinator.startPolling();
+        coordinator.stopPolling();
+        coordinator.shutdown();
     }
 
     private static void await(BooleanSupplier condition) throws InterruptedException {

@@ -1,5 +1,7 @@
 package io.split.engine.matchers;
 
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
 import io.split.engine.evaluator.EvaluationContext;
 import io.split.engine.evaluator.Labels;
 import io.split.storages.LargeSegmentConsumerStorage;
@@ -7,8 +9,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
@@ -18,7 +18,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
  */
 public class LargeSegmentMatcher implements Matcher {
     private static final Logger _log = LoggerFactory.getLogger(LargeSegmentMatcher.class);
-    private static final Set<String> WARNED = ConcurrentHashMap.newKeySet();
+    private static final Cache<String, Boolean> WARNED = CacheBuilder.newBuilder().maximumSize(1000).build();
 
     private final String _largeSegmentName;
 
@@ -62,14 +62,14 @@ public class LargeSegmentMatcher implements Matcher {
     }
 
     private void warnHandlerFailureOnce(RuntimeException error) {
-        if (WARNED.add(_largeSegmentName + '\0' + "corruption_handler_failed")) {
+        if (WARNED.asMap().putIfAbsent(_largeSegmentName + '\0' + "corruption_handler_failed", Boolean.TRUE) == null) {
             _log.warn("Large segment '{}' corruption handler failed; evaluation will return {}.",
                     _largeSegmentName, Labels.LS_CORRUPT, error);
         }
     }
 
     private void warnOnce(String label) {
-        if (WARNED.add(_largeSegmentName + '\0' + label)) {
+        if (WARNED.asMap().putIfAbsent(_largeSegmentName + '\0' + label, Boolean.TRUE) == null) {
             _log.warn("Large segment '{}' evaluation is unavailable with label {}.", _largeSegmentName, label);
         }
     }
