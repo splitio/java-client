@@ -570,22 +570,20 @@ public final class LargeSegmentSynchronizer {
                 return;
             }
 
-            slot._consecutiveRetries++;
-            if (slot._consecutiveRetries >= MAX_CONSECUTIVE_RETRIES) {
-                slot._pending = null;
-                LOG.error("Large segment {} reached {} consecutive failures; pausing retries until the next trigger; "
-                                + "last operation={}, reason={}, status={}, causeTypes={}", slot._name, MAX_CONSECUTIVE_RETRIES,
-                        outcome._operation, outcome._reason, outcome._statusCode, safeCauseTypes(outcome._cause));
-                return;
-            }
-
-            long delayMs;
+            long delayMs = _pollingIntervalMs;
             if (outcome._kind == OutcomeKind.RFD_NOT_FOUND) {
                 if (_notFoundLogged.add(slot._name)) {
-                    LOG.warn("Large segment {} definition was not found; retrying with backoff", slot._name);
+                    LOG.warn("Large segment {} definition was not found; retrying at the polling cadence", slot._name);
                 }
-                delayMs = _jitter.applyAsLong(slot._backoff.interval());
             } else {
+                slot._consecutiveRetries++;
+                if (slot._consecutiveRetries >= MAX_CONSECUTIVE_RETRIES) {
+                    slot._pending = null;
+                    LOG.error("Large segment {} reached {} consecutive failures; pausing retries until the next trigger; "
+                                    + "last operation={}, reason={}, status={}, causeTypes={}", slot._name, MAX_CONSECUTIVE_RETRIES,
+                            outcome._operation, outcome._reason, outcome._statusCode, safeCauseTypes(outcome._cause));
+                    return;
+                }
                 long backoffDelay = _jitter.applyAsLong(slot._backoff.interval());
                 delayMs = outcome._retryAfterMs == null
                         ? backoffDelay

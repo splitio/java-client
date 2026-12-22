@@ -212,18 +212,22 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
-    /** Covers rfdNotFoundRetriesWithoutStateChange. */
+    /** Covers rfdNotFoundRetriesAtPollingCadenceWithoutStateChange. */
     @Test
-    public void rfdNotFoundRetriesWithoutStateChange() throws Exception {
+    public void rfdNotFoundRetriesAtPollingCadenceWithoutStateChange() throws Exception {
         try (Fixture fixture = new Fixture(50)) {
+            List<Long> requestTimes = Collections.synchronizedList(new ArrayList<>());
             fixture.server.setDispatcher(new Dispatcher() {
                 @Override
                 public MockResponse dispatch(RecordedRequest request) {
+                    requestTimes.add(System.nanoTime());
                     return new MockResponse().setResponseCode(404);
                 }
             });
             fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
-            await(() -> fixture.server.getRequestCount() >= 3);
+            await(() -> requestTimes.size() >= 11);
+            Assert.assertTrue(TimeUnit.NANOSECONDS.toMillis(requestTimes.get(1) - requestTimes.get(0)) >= 30);
+            Assert.assertTrue(TimeUnit.NANOSECONDS.toMillis(requestTimes.get(2) - requestTimes.get(1)) >= 30);
             Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
                     fixture.storage.contains("seg", "a").state());
         }
