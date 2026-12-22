@@ -478,9 +478,10 @@ public final class LargeSegmentSynchronizer {
                 }
                 delayMs = _pollingIntervalMs;
             } else {
+                long backoffDelay = _jitter.applyAsLong(slot._backoff.interval());
                 delayMs = outcome._retryAfterMs == null
-                        ? _jitter.applyAsLong(slot._backoff.interval())
-                        : outcome._retryAfterMs;
+                        ? backoffDelay
+                        : boundedRetryDelay(outcome._retryAfterMs, backoffDelay);
             }
             slot._pending = merge(slot._pending,
                     new Trigger(trigger._targetCn, trigger._forceFullSync || outcome._forceFullOnRetry));
@@ -538,6 +539,10 @@ public final class LargeSegmentSynchronizer {
             return next;
         }
         return current;
+    }
+
+    static long boundedRetryDelay(long retryAfterMs, long backoffDelayMs) {
+        return Math.max(BACKOFF_BASE_MS, Math.min(BACKOFF_MAX_MS, Math.max(retryAfterMs, backoffDelayMs)));
     }
 
     private static long fullJitter(long upperBoundMs) {

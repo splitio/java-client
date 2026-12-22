@@ -347,6 +347,36 @@ public class LargeSegmentSynchronizerTest {
     }
 
     @Test
+    public void retryAfterDelayIsBounded() {
+        Assert.assertEquals(1000, LargeSegmentSynchronizer.boundedRetryDelay(0, 500));
+        Assert.assertEquals(1000, LargeSegmentSynchronizer.boundedRetryDelay(500, 500));
+        Assert.assertEquals(2000, LargeSegmentSynchronizer.boundedRetryDelay(2000, 500));
+        Assert.assertEquals(300000, LargeSegmentSynchronizer.boundedRetryDelay(Long.MAX_VALUE, 500));
+    }
+
+    @Test
+    public void zeroRetryAfterStillWaitsForMinimumBackoff() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            AtomicLong firstRequest = new AtomicLong();
+            AtomicLong secondRequest = new AtomicLong();
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    if (firstRequest.compareAndSet(0, System.nanoTime())) {
+                        return new MockResponse().setResponseCode(429).addHeader("Retry-After", "0");
+                    }
+                    secondRequest.set(System.nanoTime());
+                    return new MockResponse().setResponseCode(304);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> secondRequest.get() != 0);
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(secondRequest.get() - firstRequest.get());
+            Assert.assertTrue("Zero Retry-After caused a tight retry: " + elapsedMs, elapsedMs >= 900);
+        }
+    }
+
+    @Test
     public void contentNotFoundRefetchesDefinitionOnce() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
             fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/missing", 1)));
