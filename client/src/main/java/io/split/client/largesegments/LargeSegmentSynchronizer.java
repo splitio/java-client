@@ -504,7 +504,8 @@ public final class LargeSegmentSynchronizer {
                 && ((LargeSegmentContentResult.Failure) result).statusCode() != null) {
             LOG.error("Large segment {} content fetch failed terminally with HTTP {}", slot._name,
                     ((LargeSegmentContentResult.Failure) result).statusCode());
-            return Outcome.success();
+            LargeSegmentContentResult.Failure failure = (LargeSegmentContentResult.Failure) result;
+            return Outcome.terminal().withDiagnostics("content", failure.reason(), failure.statusCode(), failure.cause());
         }
         LargeSegmentContentResult.Failure failure = (LargeSegmentContentResult.Failure) result;
         Outcome outcome = forceFullOnRetry ? Outcome.retryFull(null) : Outcome.retry(null);
@@ -527,6 +528,10 @@ public final class LargeSegmentSynchronizer {
                 return;
             }
             if (_shutdown.get()) {
+                return;
+            }
+            if (outcome._kind == OutcomeKind.TERMINAL) {
+                startSlotIfIdle(slot);
                 return;
             }
             if (outcome._kind == OutcomeKind.SUCCESS) {
@@ -645,6 +650,7 @@ public final class LargeSegmentSynchronizer {
         RETRY,
         RFD_NOT_FOUND,
         CONTENT_NOT_FOUND,
+        TERMINAL,
         STALE
     }
 
@@ -698,6 +704,10 @@ public final class LargeSegmentSynchronizer {
 
         static Outcome contentNotFound() {
             return new Outcome(OutcomeKind.CONTENT_NOT_FOUND, null).withDiagnostics("content", "http_404", 404, null);
+        }
+
+        static Outcome terminal() {
+            return new Outcome(OutcomeKind.TERMINAL, null);
         }
 
         static Outcome stale() {

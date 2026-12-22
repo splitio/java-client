@@ -504,6 +504,24 @@ public class LargeSegmentSynchronizerTest {
     }
 
     @Test
+    public void terminalDeltaHttpFailureFallsBackToSnapshot() throws Exception {
+        try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(2))) {
+            fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 5, "/snapshot5", 1)));
+            fixture.server.enqueue(new MockResponse().setBody("a\n"));
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.storage.changeNumber("seg") == 5);
+            fixture.server.enqueue(new MockResponse().setBody(deltaDefinition(fixture, 6, 5, 6,
+                    "/bad-delta", "/snapshot6")));
+            fixture.server.enqueue(new MockResponse().setResponseCode(400));
+            fixture.server.enqueue(new MockResponse().setBody("b\n"));
+            fixture.synchronizer.sweep();
+            await(() -> fixture.storage.contains("seg", "b").isMember());
+            Assert.assertEquals(5, fixture.server.getRequestCount());
+            Assert.assertEquals(6, fixture.storage.changeNumber("seg"));
+        }
+    }
+
+    @Test
     public void validDeltaChainCommitsWithoutSnapshotFallback() throws Exception {
         try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(2))) {
             fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 5, "/snapshot5", 1)));
