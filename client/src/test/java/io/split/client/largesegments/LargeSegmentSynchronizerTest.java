@@ -23,12 +23,12 @@ import java.io.InputStream;
 import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -329,7 +329,7 @@ public class LargeSegmentSynchronizerTest {
     @Test
     public void rfdNotFoundRetriesAtPollingCadenceWithoutStateChange() throws Exception {
         try (Fixture fixture = new Fixture(50)) {
-            List<Long> requestTimes = Collections.synchronizedList(new ArrayList<>());
+            List<Long> requestTimes = new CopyOnWriteArrayList<>();
             fixture.server.setDispatcher(new Dispatcher() {
                 @Override
                 public MockResponse dispatch(RecordedRequest request) {
@@ -350,7 +350,7 @@ public class LargeSegmentSynchronizerTest {
     @Test
     public void retryableFailureBackoffRecovers() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
-            List<Long> requestTimes = Collections.synchronizedList(new ArrayList<>());
+            List<Long> requestTimes = new CopyOnWriteArrayList<>();
             fixture.server.setDispatcher(new Dispatcher() {
                 @Override
                 public MockResponse dispatch(RecordedRequest request) {
