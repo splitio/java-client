@@ -749,6 +749,10 @@ public class LargeSegmentSynchronizerTest {
         Thread thread = LargeSegmentSynchronizer.defaultThreadFactory().newThread(() -> { });
         Assert.assertTrue(thread.isDaemon());
         Assert.assertTrue(thread.getName().startsWith("split-large-segment-"));
+        Thread custom = LargeSegmentSynchronizer.namedDaemonThreadFactory(Executors.defaultThreadFactory())
+                .newThread(() -> { });
+        Assert.assertTrue(custom.isDaemon());
+        Assert.assertTrue(custom.getName().startsWith("split-large-segment-"));
         try (Fixture fixture = new Fixture(10000)) {
             LargeSegmentSynchronizer clamped = new LargeSegmentSynchronizer(fixture.storage,
                     new LargeSegmentRfdClient(fixture.server.url("/").uri(), fixture.httpClient),

@@ -43,7 +43,12 @@ public class LargeSegmentMatcher implements Matcher {
                 throw new LargeSegmentNotReadyException(_largeSegmentName, Labels.LS_NOT_READY);
             case CORRUPT:
                 if (evaluationContext.getLargeSegmentCorruptionHandler() != null) {
-                    evaluationContext.getLargeSegmentCorruptionHandler().accept(_largeSegmentName);
+                    try {
+                        evaluationContext.getLargeSegmentCorruptionHandler().accept(_largeSegmentName);
+                    } catch (RuntimeException e) {
+                        _log.warn("Large segment '{}' corruption handler failed; evaluation will return {}.",
+                                _largeSegmentName, Labels.LS_CORRUPT, e);
+                    }
                 }
                 warnOnce(Labels.LS_CORRUPT);
                 throw new LargeSegmentNotReadyException(_largeSegmentName, Labels.LS_CORRUPT);

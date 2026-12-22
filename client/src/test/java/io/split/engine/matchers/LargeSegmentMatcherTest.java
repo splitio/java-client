@@ -84,6 +84,20 @@ public class LargeSegmentMatcherTest {
     }
 
     @Test
+    public void corruptHandlerFailureStillReturnsCorruptLabel() {
+        LargeSegmentConsumerStorage storage = Mockito.mock(LargeSegmentConsumerStorage.class);
+        Mockito.when(storage.contains(SEGMENT, KEY)).thenReturn(
+                new LargeSegmentConsumerStorage.LookupResult(LargeSegmentConsumerStorage.State.CORRUPT, 1, false));
+        EvaluationContext context = new EvaluationContext(Mockito.mock(Evaluator.class),
+                Mockito.mock(SegmentCacheConsumer.class), Mockito.mock(RuleBasedSegmentCacheConsumer.class),
+                storage, name -> {
+                    throw new RuntimeException("handler failure");
+                });
+
+        assertUnavailable(new LargeSegmentMatcher(SEGMENT), context, Labels.LS_CORRUPT);
+    }
+
+    @Test
     public void unavailableStateTakesPrecedenceOverInvalidKey() {
         LargeSegmentConsumerStorage storage = Mockito.mock(LargeSegmentConsumerStorage.class);
         Mockito.when(storage.contains(SEGMENT, null)).thenReturn(

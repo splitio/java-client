@@ -84,6 +84,7 @@ public class SynchronizerImp implements Synchronizer {
                 onDemandFetchRetryDelayMs, onDemandFetchMaxRetries, failedAttemptsBeforeLogging, sets, notifier, null);
     }
 
+    /** Creates a synchronizer with optional large-segment lifecycle coordination. */
     public SynchronizerImp(SplitTasks splitTasks,
                            SplitFetcher splitFetcher,
                            SplitCacheProducer splitCacheProducer,

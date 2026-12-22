@@ -88,7 +88,7 @@ public final class LargeSegmentSynchronizer {
         if (syncLimit != maxConcurrentSyncs || fetchLimit != maxConcurrentFetches || intervalMs != pollingIntervalMs) {
             LOG.warn("Large segment concurrency and polling limits were clamped to safe minimum values");
         }
-        ThreadFactory actualThreadFactory = threadFactory == null ? defaultThreadFactory() : threadFactory;
+        ThreadFactory actualThreadFactory = namedDaemonThreadFactory(threadFactory);
         _rfdExecutor = Executors.newFixedThreadPool(fetchLimit, actualThreadFactory);
         _syncExecutor = Executors.newFixedThreadPool(syncLimit, actualThreadFactory);
         _pollExecutor = Executors.newSingleThreadScheduledExecutor(actualThreadFactory);
@@ -615,7 +615,15 @@ public final class LargeSegmentSynchronizer {
     }
 
     static ThreadFactory defaultThreadFactory() {
-        return new ThreadFactoryBuilder().setDaemon(true).setNameFormat("split-large-segment-%d").build();
+        return namedDaemonThreadFactory(null);
+    }
+
+    static ThreadFactory namedDaemonThreadFactory(ThreadFactory threadFactory) {
+        ThreadFactoryBuilder builder = new ThreadFactoryBuilder().setDaemon(true).setNameFormat("split-large-segment-%d");
+        if (threadFactory != null) {
+            builder.setThreadFactory(threadFactory);
+        }
+        return builder.build();
     }
 
     private static Trigger merge(Trigger current, Trigger next) {
