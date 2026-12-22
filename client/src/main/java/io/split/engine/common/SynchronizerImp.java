@@ -129,11 +129,15 @@ public class SynchronizerImp implements Synchronizer {
         if (_largeSegmentSynchronizer == null) {
             return;
         }
-        Set<String> references = new HashSet<>(_splitCacheProducer.getLargeSegments());
-        if (_ruleBasedSegmentCacheProducer instanceof RuleBasedSegmentCacheConsumer) {
-            references.addAll(((RuleBasedSegmentCacheConsumer) _ruleBasedSegmentCacheProducer).getLargeSegments());
+        try {
+            Set<String> references = new HashSet<>(_splitCacheProducer.getLargeSegments());
+            if (_ruleBasedSegmentCacheProducer instanceof RuleBasedSegmentCacheConsumer) {
+                references.addAll(((RuleBasedSegmentCacheConsumer) _ruleBasedSegmentCacheProducer).getLargeSegments());
+            }
+            _largeSegmentSynchronizer.onDefinitionsChanged(references);
+        } catch (RuntimeException e) {
+            _log.warn("Large segment reference reconciliation failed; synchronization will continue", e);
         }
-        _largeSegmentSynchronizer.onDefinitionsChanged(references);
     }
 
     @Override

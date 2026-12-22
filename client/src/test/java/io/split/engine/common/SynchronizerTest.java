@@ -156,6 +156,11 @@ public class SynchronizerTest {
             }
             Assert.assertEquals(2, Collections.frequency(paths, "/v2/largeSegmentDefinition/fromSplit"));
             Assert.assertEquals(2, Collections.frequency(paths, "/v2/largeSegmentDefinition/fromRbs"));
+
+            Mockito.when(_splitCacheProducer.getChangeNumber()).thenReturn(5L);
+            Mockito.when(ruleBasedSegmentCache.getChangeNumber()).thenReturn(5L);
+            Mockito.when(_splitCacheProducer.getLargeSegments()).thenThrow(new RuntimeException("cache failure"));
+            synchronizer.refreshSplits(4L, 4L);
         } finally {
             coordinator.shutdown();
             server.shutdown();

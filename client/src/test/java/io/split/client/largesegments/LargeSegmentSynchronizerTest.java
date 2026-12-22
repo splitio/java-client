@@ -732,7 +732,7 @@ public class LargeSegmentSynchronizerTest {
 
     @Test
     public void notFoundReferenceCanBeRemovedAndAddedAgain() throws Exception {
-        try (Fixture fixture = new Fixture(10000)) {
+        try (Fixture fixture = new Fixture(50)) {
             fixture.server.enqueue(new MockResponse().setResponseCode(404));
             fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
             await(() -> fixture.server.getRequestCount() == 1);

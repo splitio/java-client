@@ -286,7 +286,6 @@ public final class LargeSegmentSynchronizer {
         if (_shutdown.get()) {
             return Outcome.success();
         }
-        LOG.error("Large segment {} sync failed unexpectedly", slot._name, error);
         return Outcome.retry(null).withDiagnostics("sync", error == null ? "unknown" : error.getMessage(), null, error);
     }
 
@@ -500,8 +499,13 @@ public final class LargeSegmentSynchronizer {
         }
         if (result instanceof LargeSegmentContentResult.Failure
                 && ((LargeSegmentContentResult.Failure) result).statusCode() != null) {
-            LOG.error("Large segment {} content fetch failed terminally with HTTP {}", slot._name,
-                    ((LargeSegmentContentResult.Failure) result).statusCode());
+            if (forceFullOnRetry) {
+                LOG.error("Large segment {} snapshot fetch failed terminally with HTTP {}", slot._name,
+                        ((LargeSegmentContentResult.Failure) result).statusCode());
+            } else {
+                LOG.debug("Large segment {} delta fetch failed with HTTP {}; falling back to a snapshot", slot._name,
+                        ((LargeSegmentContentResult.Failure) result).statusCode());
+            }
             LargeSegmentContentResult.Failure failure = (LargeSegmentContentResult.Failure) result;
             return Outcome.terminal().withDiagnostics("content", failure.reason(), failure.statusCode(), failure.cause());
         }

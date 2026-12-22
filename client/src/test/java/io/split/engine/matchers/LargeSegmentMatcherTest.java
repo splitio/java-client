@@ -98,6 +98,31 @@ public class LargeSegmentMatcherTest {
     }
 
     @Test
+    public void corruptHandlerFailureWarningIsDeduplicated() {
+        String segment = "flood-segment";
+        LargeSegmentConsumerStorage storage = Mockito.mock(LargeSegmentConsumerStorage.class);
+        Mockito.when(storage.contains(segment, KEY)).thenReturn(
+                new LargeSegmentConsumerStorage.LookupResult(LargeSegmentConsumerStorage.State.CORRUPT, 1, false));
+        EvaluationContext context = new EvaluationContext(Mockito.mock(Evaluator.class),
+                Mockito.mock(SegmentCacheConsumer.class), Mockito.mock(RuleBasedSegmentCacheConsumer.class),
+                storage, name -> {
+                    throw new RuntimeException("handler failure");
+                });
+        Logger logger = Logger.getLogger(LargeSegmentMatcher.class);
+        StringWriter output = new StringWriter();
+        WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        logger.addAppender(appender);
+        try {
+            assertUnavailable(new LargeSegmentMatcher(segment), context, Labels.LS_CORRUPT, segment);
+            assertUnavailable(new LargeSegmentMatcher(segment), context, Labels.LS_CORRUPT, segment);
+        } finally {
+            logger.removeAppender(appender);
+            appender.close();
+        }
+        Assert.assertEquals(1, count(output.toString(), "corruption handler failed"));
+    }
+
+    @Test
     public void unavailableStateTakesPrecedenceOverInvalidKey() {
         LargeSegmentConsumerStorage storage = Mockito.mock(LargeSegmentConsumerStorage.class);
         Mockito.when(storage.contains(SEGMENT, null)).thenReturn(
