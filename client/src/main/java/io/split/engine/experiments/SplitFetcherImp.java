@@ -72,7 +72,7 @@ public class SplitFetcherImp implements SplitFetcher {
                 ruleBasedSegmentCacheProducer, notifier, null);
     }
 
-    /** Creates a fetcher whose successful scheduled runs notify the supplied definition listener. */
+    /** Creates a fetcher whose successful refreshes notify the supplied definition listener. */
     public SplitFetcherImp(SplitChangeFetcher splitChangeFetcher, SplitParser parser, SplitCacheProducer splitCacheProducer,
                            TelemetryRuntimeProducer telemetryRuntimeProducer, FlagSetsFilter flagSetsFilter,
                            RuleBasedSegmentParser parserRBS, RuleBasedSegmentCacheProducer ruleBasedSegmentCacheProducer,
@@ -90,6 +90,18 @@ public class SplitFetcherImp implements SplitFetcher {
 
     @Override
     public FetchResult forceRefresh(FetchOptions options) {
+        FetchResult result = doForceRefresh(options);
+        if (result.isSuccess() && _definitionsChangedListener != null) {
+            try {
+                _definitionsChangedListener.run();
+            } catch (RuntimeException e) {
+                _log.warn("Large segment definition-change listener failed; polling will continue", e);
+            }
+        }
+        return result;
+    }
+
+    private FetchResult doForceRefresh(FetchOptions options) {
         _log.debug("Force Refresh feature flags starting ...");
         final long INITIAL_CN = _splitCacheProducer.getChangeNumber();
         final long RBS_INITIAL_CN = _ruleBasedSegmentCacheProducer.getChangeNumber();
@@ -137,14 +149,7 @@ public class SplitFetcherImp implements SplitFetcher {
 
     @Override
     public void run() {
-        FetchResult result = this.forceRefresh(new FetchOptions.Builder().cacheControlHeaders(false).build());
-        if (result.isSuccess() && _definitionsChangedListener != null) {
-            try {
-                _definitionsChangedListener.run();
-            } catch (RuntimeException e) {
-                _log.warn("Large segment definition-change listener failed; polling will continue", e);
-            }
-        }
+        this.forceRefresh(new FetchOptions.Builder().cacheControlHeaders(false).build());
     }
 
     private Set<String> runWithoutExceptionHandling(FetchOptions options) throws InterruptedException, UriTooLongException {

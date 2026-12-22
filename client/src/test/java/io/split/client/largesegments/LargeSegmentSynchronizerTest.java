@@ -538,7 +538,7 @@ public class LargeSegmentSynchronizerTest {
     }
 
     @Test
-    public void corruptDuringRunningSweepUpgradesPendingSync() throws Exception {
+    public void corruptDuringRunningSweepUpgradesPendingSyncWithoutRemarking() throws Exception {
         InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(1));
         try (Fixture fixture = new Fixture(10000, spy)) {
             fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/snapshot1", 1)));
@@ -553,8 +553,70 @@ public class LargeSegmentSynchronizerTest {
             fixture.synchronizer.sweep();
             fixture.synchronizer.onCorrupt("seg");
             await(() -> fixture.storage.contains("seg", "c").isMember());
-            Mockito.verify(spy, Mockito.atLeastOnce()).markCorrupt("seg");
+            Mockito.verify(spy, Mockito.never()).markCorrupt("seg");
             Assert.assertEquals(6, fixture.server.getRequestCount());
+        }
+    }
+
+    @Test
+    public void removedSegmentCorruptionCallbackDoesNotResurrectIt() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            fixture.synchronizer.onDefinitionsChanged(Collections.emptySet());
+            fixture.synchronizer.onCorrupt("seg");
+            Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                    fixture.storage.contains("seg", "a").state());
+            Assert.assertEquals(0, fixture.server.getRequestCount());
+        }
+    }
+
+    @Test
+    public void replacementAtMemoryLimitEvictsBeforeAdding() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/a", 1)));
+            fixture.server.enqueue(new MockResponse().setBody("a\n"));
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("a"));
+            await(() -> fixture.storage.contains("a", "a").isMember());
+            fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/b", 1)));
+            fixture.server.enqueue(new MockResponse().setBody("b\n"));
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("b"));
+            await(() -> fixture.storage.contains("b", "b").isMember());
+            Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                    fixture.storage.contains("a", "a").state());
+        }
+    }
+
+    @Test
+    public void rfdProgressContinuesWithQueuedDownloadsBeyondWorkerCount() throws Exception {
+        InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(3));
+        try (Fixture fixture = new Fixture(10000, spy)) {
+            CountDownLatch slowDownload = new CountDownLatch(1);
+            CountDownLatch releaseDownload = new CountDownLatch(1);
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
+                    String path = request.getPath();
+                    if (path.startsWith("/v2/largeSegmentDefinition/d")) {
+                        return new MockResponse().setResponseCode(304);
+                    }
+                    if (path.startsWith("/v2/largeSegmentDefinition/")) {
+                        String name = path.substring(path.lastIndexOf('/') + 1).split("\\?")[0];
+                        return new MockResponse().setBody(snapshotDefinition(fixture, 1, "/" + name, 1));
+                    }
+                    if ("/a".equals(path)) {
+                        slowDownload.countDown();
+                        releaseDownload.await(2, TimeUnit.SECONDS);
+                    }
+                    return new MockResponse().setBody("key\n");
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("a"));
+            Assert.assertTrue(slowDownload.await(1, TimeUnit.SECONDS));
+            fixture.synchronizer.onDefinitionsChanged(new HashSet<>(Arrays.asList("a", "b", "c", "d")));
+            Mockito.verify(spy, Mockito.timeout(1000).atLeast(2)).changeNumber("d");
+            releaseDownload.countDown();
+            await(() -> fixture.storage.contains("a", "key").isMember()
+                    && fixture.storage.contains("b", "key").isMember()
+                    && fixture.storage.contains("c", "key").isMember());
         }
     }
 

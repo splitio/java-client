@@ -217,6 +217,7 @@ public class SynchronizerImp implements Synchronizer {
         
         if (targetChangeNumber <= _splitCacheProducer.getChangeNumber()
                 && ruleBasedSegmentChangeNumber <= _ruleBasedSegmentCacheProducer.getChangeNumber()) {
+            onDefinitionsChanged();
             return;
         }
 

@@ -253,6 +253,8 @@ public class SplitFetcherImpTest {
         Mockito.doNothing().when(listener).run();
         fetcher.run();
         Mockito.verify(listener, Mockito.times(3)).run();
+        fetcher.forceRefresh(new FetchOptions.Builder().build());
+        Mockito.verify(listener, Mockito.times(4)).run();
     }
 
     @Test

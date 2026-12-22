@@ -80,6 +80,25 @@ public class SynchronizerTest {
     }
 
     @Test
+    public void alreadySatisfiedRefreshStillReconcilesLargeSegments() {
+        Mockito.when(_splitCacheProducer.getChangeNumber()).thenReturn(5L);
+        Mockito.when(_ruleBasedSegmentCacheProducer.getChangeNumber()).thenReturn(5L);
+        AtomicInteger notifications = new AtomicInteger();
+        SynchronizerImp synchronizer = new SynchronizerImp(_splitTasks, _splitFetcher, _splitCacheProducer,
+                _segmentCacheProducer, _ruleBasedSegmentCacheProducer, 50, 10, 5, new HashSet<>()) {
+            @Override
+            public void onDefinitionsChanged() {
+                notifications.incrementAndGet();
+            }
+        };
+
+        synchronizer.refreshSplits(4L, 4L);
+
+        Assert.assertEquals(1, notifications.get());
+        Mockito.verify(_splitFetcher, Mockito.never()).forceRefresh(Mockito.anyObject());
+    }
+
+    @Test
     public void testSyncAllSegments() throws InterruptedException, NoSuchFieldException, IllegalAccessException {
         SegmentSynchronizationTask segmentSynchronizationTask = new SegmentSynchronizationTaskImp(Mockito.mock(SegmentChangeFetcher.class),
                 20L, 1, _segmentCacheProducer, Mockito.mock(TelemetryRuntimeProducer.class),
