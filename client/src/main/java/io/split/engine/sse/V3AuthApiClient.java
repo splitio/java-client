@@ -76,7 +76,7 @@ public final class V3AuthApiClient implements AuthApiClient {
         }
     }
 
-    private TokenSource.TokenResponse nextToken() throws AuthError {
+    private synchronized TokenSource.TokenResponse nextToken() throws AuthError {
         if (_tokenSource == null) {
             return _fetcher.fetch();
         }

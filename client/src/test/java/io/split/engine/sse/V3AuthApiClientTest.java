@@ -22,7 +22,14 @@ import org.mockito.Mockito;
 
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /** Tests for {@link V3AuthApiClient}. */
 public class V3AuthApiClientTest {
@@ -134,6 +141,37 @@ public class V3AuthApiClientTest {
         Assert.assertTrue(client.Authenticate().isPushEnabled());
         Mockito.verify(tokenSource, Mockito.times(1)).current();
         Mockito.verify(tokenSource, Mockito.times(1)).refresh(initial);
+    }
+
+    /** Verifies concurrent streaming starts use one ordered grant sequence. */
+    @Test
+    public void concurrentFactoryAuthenticationUsesSingleGrantSequence() throws Exception {
+        TokenSource tokenSource = Mockito.mock(TokenSource.class);
+        Grant initial = new Grant(jwt(), 3600, null);
+        Mockito.when(tokenSource.current()).thenReturn(initial);
+        Mockito.when(tokenSource.refresh(Mockito.any(Grant.class)))
+                .thenAnswer(invocation -> new Grant(jwt(), 3600, null));
+        V3AuthApiClient client = new V3AuthApiClient(tokenSource);
+        int calls = 8;
+        ExecutorService executor = Executors.newFixedThreadPool(calls);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Boolean>> results = new ArrayList<>();
+        try {
+            for (int index = 0; index < calls; index++) {
+                results.add(executor.submit(() -> {
+                    start.await();
+                    return client.Authenticate().isPushEnabled();
+                }));
+            }
+            start.countDown();
+            for (Future<Boolean> result : results) {
+                Assert.assertTrue(result.get(5, TimeUnit.SECONDS));
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+        Mockito.verify(tokenSource, Mockito.times(1)).current();
+        Mockito.verify(tokenSource, Mockito.times(calls - 1)).refresh(Mockito.any(Grant.class));
     }
 
     /** Verifies malformed tokens from the shared source remain retryable. */
