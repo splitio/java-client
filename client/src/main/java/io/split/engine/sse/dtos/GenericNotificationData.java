@@ -13,7 +13,7 @@ public class GenericNotificationData {
     private final ControlType controlType;
     private final OccupancyMetrics metrics;
     private final String segmentName;
-    private final IncomingNotification.Type type;
+    private final String type;
     private String channel;
     @SerializedName("pcn")
     private Long previousChangeNumber;
@@ -42,7 +42,7 @@ public class GenericNotificationData {
         this.controlType = controlType;
         this.metrics = occupancyMetrics;
         this.segmentName = segmentName;
-        this.type = type;
+        this.type = type == null ? null : type.name();
         this.channel = channel;
         this.previousChangeNumber = previousChangeNumber;
         this.featureFlagDefinition = data;
@@ -75,6 +75,11 @@ public class GenericNotificationData {
     }
 
     public IncomingNotification.Type getType() {
+        return type == null ? null : IncomingNotification.Type.valueOf(type);
+    }
+
+    /** Returns the raw wire type, including values outside the legacy public enum. */
+    public String getNotificationType() {
         return type;
     }
 

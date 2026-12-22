@@ -1,6 +1,5 @@
 package io.split.engine.sse;
 
-import io.split.engine.sse.dtos.IncomingNotification;
 import io.split.engine.sse.dtos.LargeSegmentDefinitionUpdateNotification;
 import io.split.engine.sse.exceptions.EventParsingException;
 import org.junit.Assert;
@@ -19,7 +18,7 @@ public class LargeSegmentNotificationParserTest {
         LargeSegmentDefinitionUpdateNotification notification = parse(
                 "{\"type\":\"LS_DEFINITION_UPDATE_V2\",\"cn\":10,\"ls\":["
                         + "{\"n\":\"seg\",\"cn\":11,\"i\":50,\"t\":\"LS_NEW_DEFINITION\",\"v\":\"2.0\"}]}");
-        Assert.assertEquals(IncomingNotification.Type.LS_DEFINITION_UPDATE_V2, notification.getType());
+        Assert.assertEquals(LargeSegmentDefinitionUpdateNotification.TYPE_V2, notification.getNotificationType());
         Assert.assertEquals(1, notification.getEntries().size());
         Assert.assertEquals("seg", notification.getEntries().get(0).getName());
         Assert.assertEquals(Long.valueOf(11), notification.getEntries().get(0).getChangeNumber());
@@ -39,7 +38,7 @@ public class LargeSegmentNotificationParserTest {
     public void malformedV2ProducesFallbackNotification() throws Exception {
         LargeSegmentDefinitionUpdateNotification notification = parse(
                 "{\"type\":\"LS_DEFINITION_UPDATE_V2\",\"cn\":10,\"ls\":[{\"n\":");
-        Assert.assertEquals(IncomingNotification.Type.LS_DEFINITION_UPDATE_V2, notification.getType());
+        Assert.assertEquals(LargeSegmentDefinitionUpdateNotification.TYPE_V2, notification.getNotificationType());
         Assert.assertNull(notification.getEntries());
     }
 
@@ -48,7 +47,7 @@ public class LargeSegmentNotificationParserTest {
     public void parsesIgnoredLegacyV1() throws Exception {
         LargeSegmentDefinitionUpdateNotification notification = parse(
                 "{\"type\":\"LS_DEFINITION_UPDATE\",\"cn\":10}");
-        Assert.assertEquals(IncomingNotification.Type.LS_DEFINITION_UPDATE, notification.getType());
+        Assert.assertEquals(LargeSegmentDefinitionUpdateNotification.TYPE_V1, notification.getNotificationType());
     }
 
     /** Verifies null input fails with the declared checked exception, not NPE. */
@@ -63,7 +62,7 @@ public class LargeSegmentNotificationParserTest {
         List<LargeSegmentDefinitionUpdateNotification.Entry> entries = new ArrayList<>();
         entries.add(new LargeSegmentDefinitionUpdateNotification.Entry("a", 1L, 1L));
         LargeSegmentDefinitionUpdateNotification notification = new LargeSegmentDefinitionUpdateNotification(
-                IncomingNotification.Type.LS_DEFINITION_UPDATE_V2, "channel", entries);
+                LargeSegmentDefinitionUpdateNotification.TYPE_V2, "channel", entries);
         entries.clear();
         Assert.assertEquals(1, notification.getEntries().size());
         notification.getEntries().clear();

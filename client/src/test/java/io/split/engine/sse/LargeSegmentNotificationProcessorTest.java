@@ -1,7 +1,6 @@
 package io.split.engine.sse;
 
 import io.split.engine.common.Synchronizer;
-import io.split.engine.sse.dtos.IncomingNotification;
 import io.split.engine.sse.dtos.LargeSegmentDefinitionUpdateNotification;
 import io.split.engine.sse.dtos.SegmentQueueDto;
 import io.split.engine.sse.workers.FeatureFlagsWorker;
@@ -32,7 +31,7 @@ public class LargeSegmentNotificationProcessorTest {
     /** Verifies every valid entry is forwarded with its own CN and interval. */
     @Test
     public void forwardsEveryValidEntry() {
-        _processor.process(notification(IncomingNotification.Type.LS_DEFINITION_UPDATE_V2,
+        _processor.process(notification(LargeSegmentDefinitionUpdateNotification.TYPE_V2,
                 new LargeSegmentDefinitionUpdateNotification.Entry("a", 2L, 10L),
                 new LargeSegmentDefinitionUpdateNotification.Entry("b", 3L, 20L)));
         Mockito.verify(_synchronizer).onLargeSegmentDefinitionUpdate("a", 2L, 10L);
@@ -43,14 +42,14 @@ public class LargeSegmentNotificationProcessorTest {
     /** Verifies missing entries trigger one fallback sweep. */
     @Test
     public void missingEntriesTriggerFallback() {
-        _processor.process(notification(IncomingNotification.Type.LS_DEFINITION_UPDATE_V2));
+        _processor.process(notification(LargeSegmentDefinitionUpdateNotification.TYPE_V2));
         Mockito.verify(_synchronizer).onLargeSegmentDefinitionUpdateError();
     }
 
     /** Verifies an invalid entry prevents all partial triggers and uses fallback. */
     @Test
     public void invalidEntryPreventsPartialTriggers() {
-        _processor.process(notification(IncomingNotification.Type.LS_DEFINITION_UPDATE_V2,
+        _processor.process(notification(LargeSegmentDefinitionUpdateNotification.TYPE_V2,
                 new LargeSegmentDefinitionUpdateNotification.Entry("a", 2L, 10L),
                 new LargeSegmentDefinitionUpdateNotification.Entry(null, 3L, 20L)));
         Mockito.verify(_synchronizer).onLargeSegmentDefinitionUpdateError();
@@ -58,14 +57,21 @@ public class LargeSegmentNotificationProcessorTest {
                 .onLargeSegmentDefinitionUpdate(Mockito.anyString(), Mockito.anyLong(), Mockito.anyLong());
     }
 
+    /** Verifies a null notification uses fallback without throwing. */
+    @Test
+    public void nullNotificationTriggersFallback() {
+        _processor.processLargeSegmentDefinitionUpdate(null);
+        Mockito.verify(_synchronizer).onLargeSegmentDefinitionUpdateError();
+    }
+
     /** Verifies legacy V1 is ignored without worker or synchronizer calls. */
     @Test
     public void legacyV1IsIgnored() {
-        _processor.process(notification(IncomingNotification.Type.LS_DEFINITION_UPDATE));
+        _processor.process(notification(LargeSegmentDefinitionUpdateNotification.TYPE_V1));
         Mockito.verifyZeroInteractions(_synchronizer, _featureFlagsWorker, _segmentWorker, _pushStatusTracker);
     }
 
-    private static LargeSegmentDefinitionUpdateNotification notification(IncomingNotification.Type type,
+    private static LargeSegmentDefinitionUpdateNotification notification(String type,
                                                                          LargeSegmentDefinitionUpdateNotification.Entry... entries) {
         return new LargeSegmentDefinitionUpdateNotification(type, "org_env_ls",
                 entries.length == 0 ? null : Arrays.asList(entries));

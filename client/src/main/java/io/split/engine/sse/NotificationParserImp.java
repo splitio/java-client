@@ -30,7 +30,7 @@ public class NotificationParserImp implements NotificationParser {
             }
             return parseNotification(genericNotificationData);
         } catch (Exception ex) {
-            if (payload != null && payload.contains(IncomingNotification.Type.LS_DEFINITION_UPDATE_V2.name())) {
+            if (payload != null && payload.contains(LargeSegmentDefinitionUpdateNotification.TYPE_V2)) {
                 return LargeSegmentDefinitionUpdateNotification.invalid();
             }
             throw new EventParsingException("Error parsing event.", ex, payload);
@@ -51,17 +51,17 @@ public class NotificationParserImp implements NotificationParser {
     }
 
     private IncomingNotification parseNotification(GenericNotificationData genericNotificationData) throws Exception {
-        switch (genericNotificationData.getType()) {
-            case SPLIT_UPDATE:
+        switch (genericNotificationData.getNotificationType()) {
+            case "SPLIT_UPDATE":
                 return new CommonChangeNotification(genericNotificationData, Split.class);
-            case RB_SEGMENT_UPDATE:
+            case "RB_SEGMENT_UPDATE":
                 return new CommonChangeNotification(genericNotificationData, RuleBasedSegment.class);
-            case SPLIT_KILL:
+            case "SPLIT_KILL":
                 return new SplitKillNotification(genericNotificationData);
-            case SEGMENT_UPDATE:
+            case "SEGMENT_UPDATE":
                 return new SegmentChangeNotification(genericNotificationData);
-            case LS_DEFINITION_UPDATE_V2:
-            case LS_DEFINITION_UPDATE:
+            case LargeSegmentDefinitionUpdateNotification.TYPE_V2:
+            case LargeSegmentDefinitionUpdateNotification.TYPE_V1:
                 return new LargeSegmentDefinitionUpdateNotification(genericNotificationData);
             default:
                 throw new Exception("Wrong Notification type.");

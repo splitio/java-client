@@ -79,7 +79,7 @@ public class NotificationProcessorImp implements NotificationProcessor {
         if (_synchronizer == null) {
             return;
         }
-        if (notification.getEntries() == null || notification.getEntries().stream().anyMatch(entry ->
+        if (notification == null || notification.getEntries() == null || notification.getEntries().stream().anyMatch(entry ->
                 entry == null || entry.getName() == null || entry.getName().isEmpty()
                         || entry.getChangeNumber() == null || entry.getIntervalMs() == null || entry.getIntervalMs() < 0)) {
             _synchronizer.onLargeSegmentDefinitionUpdateError();

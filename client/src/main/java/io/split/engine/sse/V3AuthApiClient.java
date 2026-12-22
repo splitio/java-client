@@ -20,6 +20,7 @@ public final class V3AuthApiClient implements AuthApiClient {
         _fetcher = fetcher;
     }
 
+    /** Authenticates streaming, preserving retry behavior for network and malformed-response failures. */
     @Override
     public AuthenticationResponse Authenticate() {
         if (_fetcher == null) {

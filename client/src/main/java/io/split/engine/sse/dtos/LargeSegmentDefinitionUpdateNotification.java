@@ -9,21 +9,34 @@ import java.util.List;
 
 /** A V2 large-segment definition update, or an ignored legacy V1 update. */
 public final class LargeSegmentDefinitionUpdateNotification extends IncomingNotification {
+    /** V2 wire type. */
+    public static final String TYPE_V2 = "LS_DEFINITION_UPDATE_V2";
+    /** Legacy V1 wire type. */
+    public static final String TYPE_V1 = "LS_DEFINITION_UPDATE";
+
+    private final String _notificationType;
     private final List<Entry> _entries;
 
     /** Creates a notification from its generic envelope. */
     public LargeSegmentDefinitionUpdateNotification(GenericNotificationData data) {
-        this(data.getType(), data.getChannel(), data.getLargeSegments());
+        this(data.getNotificationType(), data.getChannel(), data.getLargeSegments());
     }
 
     /** Creates a notification with an immutable snapshot of its entries. */
-    public LargeSegmentDefinitionUpdateNotification(Type type, String channel, List<Entry> entries) {
-        super(type, channel);
+    public LargeSegmentDefinitionUpdateNotification(String notificationType, String channel, List<Entry> entries) {
+        super(null, channel);
+        _notificationType = notificationType;
         _entries = entries == null ? null : Collections.unmodifiableList(new ArrayList<>(entries));
     }
 
+    /** Returns the marker that triggers a debounced fallback sweep. */
     public static LargeSegmentDefinitionUpdateNotification invalid() {
-        return new LargeSegmentDefinitionUpdateNotification(Type.LS_DEFINITION_UPDATE_V2, null, null);
+        return new LargeSegmentDefinitionUpdateNotification(TYPE_V2, null, null);
+    }
+
+    /** Returns the V1/V2 wire discriminator without extending the legacy enum. */
+    public String getNotificationType() {
+        return _notificationType;
     }
 
     /** Returns immutable entries, or null when fallback is required. */
@@ -33,7 +46,7 @@ public final class LargeSegmentDefinitionUpdateNotification extends IncomingNoti
 
     @Override
     public void handler(NotificationProcessor notificationProcessor) {
-        if (getType() == Type.LS_DEFINITION_UPDATE_V2) {
+        if (TYPE_V2.equals(_notificationType)) {
             notificationProcessor.processLargeSegmentDefinitionUpdate(this);
         }
     }
