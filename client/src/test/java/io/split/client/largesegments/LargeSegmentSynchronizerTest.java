@@ -64,6 +64,29 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers commitTokenIsCapturedBeforeFirstRfdRequest. */
+    @Test
+    public void commitTokenIsCapturedBeforeFirstRfdRequest() throws Exception {
+        InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(1));
+        List<String> events = new CopyOnWriteArrayList<>();
+        Mockito.doAnswer(invocation -> {
+            events.add("commitToken");
+            return invocation.callRealMethod();
+        }).when(spy).commitToken("seg");
+        try (Fixture fixture = new Fixture(10000, spy)) {
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    events.add("rfd");
+                    return new MockResponse().setResponseCode(304);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> events.size() >= 2);
+            Assert.assertEquals(Arrays.asList("commitToken", "rfd"), events);
+        }
+    }
+
     /** Covers deltaFailureFallsBackToSnapshotAndBrokenChainIsSkipped. */
     @Test
     public void deltaFailureFallsBackToSnapshotAndBrokenChainIsSkipped() throws Exception {

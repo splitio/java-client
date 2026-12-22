@@ -306,6 +306,7 @@ public final class LargeSegmentSynchronizer {
     private void runSlot(Slot slot, Trigger trigger) {
         long generation = slot._generation;
         try {
+            // Capture both identities before the first network call so removal invalidates this entire run.
             RunState state = new RunState(_storage.commitToken(slot._name), _storage.changeNumber(slot._name),
                     trigger._forceFullSync, generation);
             synchronize(slot, state).whenComplete((outcome, error) -> {
@@ -748,10 +749,12 @@ public final class LargeSegmentSynchronizer {
         return types.toString();
     }
 
+    /** Bounds Retry-After to 1 second through 5 minutes and never below the jittered backoff. */
     static long boundedRetryDelay(long retryAfterMs, long backoffDelayMs) {
         return Math.max(BACKOFF_BASE_MS, Math.min(BACKOFF_MAX_MS, Math.max(retryAfterMs, backoffDelayMs)));
     }
 
+    // The random lower bound is 1 ms; boundedRetryDelay applies the 1 second Retry-After floor.
     private static long fullJitter(long upperBoundMs) {
         return upperBoundMs <= 0 ? 0 : 1 + ThreadLocalRandom.current().nextLong(upperBoundMs);
     }

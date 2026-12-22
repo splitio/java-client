@@ -299,6 +299,7 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
     private void logCapacityExceeded(String name, long requestedKeys) {
         String diagnostic = requestedKeys + "|" + _maxKeys;
         if (!_capacityLogDiagnostics.containsKey(name) && _capacityLogDiagnostics.size() >= CAPACITY_LOG_CACHE_SIZE) {
+            // Best-effort deduplication: arbitrary eviction can permit a repeated log after enough churn.
             _capacityLogDiagnostics.remove(_capacityLogDiagnostics.keys().nextElement());
         }
         if (!diagnostic.equals(_capacityLogDiagnostics.put(name, diagnostic))) {
