@@ -166,6 +166,52 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers removedAndReaddedReferenceRejectsOldDownload. */
+    @Test
+    public void removedAndReaddedReferenceRejectsOldDownload() throws Exception {
+        AtomicInteger downloads = new AtomicInteger();
+        CountDownLatch oldDownload = new CountDownLatch(1);
+        CountDownLatch releaseOldDownload = new CountDownLatch(1);
+        LargeSegmentSynchronizer.ContentDownloader contentClient = (file, cancelled) -> {
+            downloads.incrementAndGet();
+            oldDownload.countDown();
+            try {
+                Assert.assertTrue(releaseOldDownload.await(2, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+            return new LargeSegmentContentResult.Success(
+                    new ByteArrayInputStream("stale\n".getBytes(StandardCharsets.UTF_8)), 1);
+        };
+        try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(1),
+                upperBound -> Math.max(1, upperBound / 2), contentClient)) {
+            AtomicInteger rfdRequests = new AtomicInteger();
+            CountDownLatch secondRfd = new CountDownLatch(1);
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    if (rfdRequests.incrementAndGet() == 1) {
+                        return new MockResponse().setBody(snapshotDefinition(fixture, 1, "/old", 1));
+                    }
+                    secondRfd.countDown();
+                    return new MockResponse().setResponseCode(304);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            Assert.assertTrue(oldDownload.await(1, TimeUnit.SECONDS));
+            fixture.synchronizer.onDefinitionsChanged(Collections.emptySet());
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            releaseOldDownload.countDown();
+            Assert.assertTrue(secondRfd.await(1, TimeUnit.SECONDS));
+            Thread.sleep(100);
+            Assert.assertEquals(-1, fixture.storage.changeNumber("seg"));
+            Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                    fixture.storage.contains("seg", "stale").state());
+            Assert.assertEquals(1, downloads.get());
+        }
+    }
+
     /** Covers pollingStartsImmediatelyStopsAndTokenRefreshSweeps. */
     @Test
     public void pollingStartsImmediatelyStopsAndTokenRefreshSweeps() throws Exception {
@@ -973,16 +1019,24 @@ public class LargeSegmentSynchronizerTest {
         }
 
         Fixture(long pollingIntervalMs, InMemoryLargeSegmentStorage storage, LongUnaryOperator jitter) throws Exception {
+            this(pollingIntervalMs, storage, jitter, null);
+        }
+
+        Fixture(long pollingIntervalMs, InMemoryLargeSegmentStorage storage, LongUnaryOperator jitter,
+                LargeSegmentSynchronizer.ContentDownloader contentClient) throws Exception {
             this.storage = storage;
             server.start();
             TokenSource tokens = Mockito.mock(TokenSource.class);
             Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null));
             httpClient = new LargeSegmentHttpClient(HttpClients.custom()
                     .disableAutomaticRetries().disableContentCompression().disableRedirectHandling().build(), tokens);
+            LargeSegmentSynchronizer.ContentDownloader downloader = contentClient;
+            if (downloader == null) {
+                downloader = new LargeSegmentContentClient(httpClient)::download;
+            }
             synchronizer = new LargeSegmentSynchronizer(storage,
                     new LargeSegmentRfdClient(server.url("/").uri(), httpClient),
-                    new LargeSegmentContentClient(httpClient), httpClient, 1, 2,
-                    pollingIntervalMs, Executors.defaultThreadFactory(), jitter);
+                    downloader, httpClient, 1, 2, pollingIntervalMs, Executors.defaultThreadFactory(), jitter);
         }
 
         @Override

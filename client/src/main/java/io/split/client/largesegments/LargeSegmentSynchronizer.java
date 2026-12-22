@@ -25,6 +25,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongUnaryOperator;
 
 /** Coordinates bounded asynchronous large-segment synchronization and lifecycle. */
@@ -37,7 +38,7 @@ public final class LargeSegmentSynchronizer {
 
     private final LargeSegmentProducerStorage _storage;
     private final LargeSegmentRfdClient _rfdClient;
-    private final LargeSegmentContentClient _contentClient;
+    private final ContentDownloader _contentClient;
     private final LargeSegmentHttpClient _httpClient;
     private final ExecutorService _rfdExecutor;
     private final ExecutorService _syncExecutor;
@@ -73,6 +74,19 @@ public final class LargeSegmentSynchronizer {
     LargeSegmentSynchronizer(LargeSegmentProducerStorage storage,
                              LargeSegmentRfdClient rfdClient,
                              LargeSegmentContentClient contentClient,
+                             LargeSegmentHttpClient httpClient,
+                             int maxConcurrentSyncs,
+                             int maxConcurrentFetches,
+                             long pollingIntervalMs,
+                             ThreadFactory threadFactory,
+                             LongUnaryOperator jitter) {
+        this(storage, rfdClient, contentClient == null ? null : contentClient::download, httpClient,
+                maxConcurrentSyncs, maxConcurrentFetches, pollingIntervalMs, threadFactory, jitter);
+    }
+
+    LargeSegmentSynchronizer(LargeSegmentProducerStorage storage,
+                             LargeSegmentRfdClient rfdClient,
+                             ContentDownloader contentClient,
                              LargeSegmentHttpClient httpClient,
                              int maxConcurrentSyncs,
                              int maxConcurrentFetches,
@@ -290,16 +304,17 @@ public final class LargeSegmentSynchronizer {
     }
 
     private void runSlot(Slot slot, Trigger trigger) {
+        long generation = slot._generation;
         try {
-            RunState state = new RunState(_storage.changeNumber(slot._name), trigger._forceFullSync);
+            RunState state = new RunState(_storage.changeNumber(slot._name), trigger._forceFullSync, generation);
             synchronize(slot, state).whenComplete((outcome, error) -> {
                 if (error != null || outcome == null) {
                     outcome = failedOutcome(slot, error);
                 }
-                finish(slot, trigger, outcome);
+                finish(slot, trigger, generation, outcome);
             });
         } catch (Throwable e) {
-            finish(slot, trigger, failedOutcome(slot, e));
+            finish(slot, trigger, generation, failedOutcome(slot, e));
         }
     }
 
@@ -311,10 +326,10 @@ public final class LargeSegmentSynchronizer {
     }
 
     private CompletableFuture<Outcome> synchronize(Slot slot, RunState state) {
-        if (slot._cancelled || _shutdown.get()) {
+        if (!isRunCurrent(slot, state._generation)) {
             return CompletableFuture.completedFuture(Outcome.success());
         }
-        return CompletableFuture.supplyAsync(() -> fetchDefinition(slot, state._since), _rfdExecutor)
+        return CompletableFuture.supplyAsync(() -> fetchDefinition(slot, state), _rfdExecutor)
                 .thenCompose(rfd -> applyDefinition(slot, state, rfd));
     }
 
@@ -353,8 +368,13 @@ public final class LargeSegmentSynchronizer {
             return CompletableFuture.completedFuture(Outcome.retry(null).withDiagnostics("rfd", validationError, null, null));
         }
         if (LargeSegmentDefinitionV2.TYPE_EMPTY.equals(definition.type)) {
-            return CompletableFuture.completedFuture(fromApplyResult(slot,
-                    _storage.setEmpty(slot._name, state._startCn, definition.changeNumber)));
+            synchronized (slot._lock) {
+                if (!isRunCurrent(slot, state._generation)) {
+                    return CompletableFuture.completedFuture(Outcome.success());
+                }
+                return CompletableFuture.completedFuture(fromApplyResult(slot,
+                        _storage.setEmpty(slot._name, state._startCn, definition.changeNumber)));
+            }
         }
         if (!LargeSegmentDefinitionV2.TYPE_NEW_DEFINITION.equals(definition.type)) {
             return CompletableFuture.completedFuture(Outcome.retry(null));
@@ -366,18 +386,18 @@ public final class LargeSegmentSynchronizer {
         CompletableFuture<Outcome> outcome;
         if (chain != null) {
             outcome = CompletableFuture.supplyAsync(
-                    () -> downloadAndApplyDelta(slot, state._startCn, definition.changeNumber, chain), _syncExecutor)
+                    () -> downloadAndApplyDelta(slot, state, definition.changeNumber, chain), _syncExecutor)
                     .thenCompose(deltaOutcome -> {
                         if (deltaOutcome._kind == OutcomeKind.SUCCESS || deltaOutcome._kind == OutcomeKind.STALE
                                 || deltaOutcome._kind == OutcomeKind.CAPACITY) {
                             return CompletableFuture.completedFuture(deltaOutcome);
                         }
                         return CompletableFuture.supplyAsync(
-                                () -> downloadAndApplySnapshot(slot, state._startCn, definition), _syncExecutor);
+                                () -> downloadAndApplySnapshot(slot, state, definition), _syncExecutor);
                     });
         } else {
             outcome = CompletableFuture.supplyAsync(
-                    () -> downloadAndApplySnapshot(slot, state._startCn, definition), _syncExecutor);
+                    () -> downloadAndApplySnapshot(slot, state, definition), _syncExecutor);
         }
         return outcome.thenCompose(result -> {
             if (result._kind == OutcomeKind.CONTENT_NOT_FOUND && state._refetchAfterContentNotFound) {
@@ -388,11 +408,11 @@ public final class LargeSegmentSynchronizer {
         });
     }
 
-    private RfdResult fetchDefinition(Slot slot, Long since) {
-        if (slot._cancelled || _shutdown.get()) {
+    private RfdResult fetchDefinition(Slot slot, RunState state) {
+        if (!isRunCurrent(slot, state._generation)) {
             return null;
         }
-        return _rfdClient.fetch(slot._name, since);
+        return _rfdClient.fetch(slot._name, state._since);
     }
 
     private List<LargeSegmentDefinitionV2.File> usableDeltaChain(LargeSegmentDefinitionV2 definition, long startCn) {
@@ -413,38 +433,48 @@ public final class LargeSegmentSynchronizer {
         return expected == definition.changeNumber ? definition.deltas : null;
     }
 
-    private Outcome downloadAndApplySnapshot(Slot slot, long startCn, LargeSegmentDefinitionV2 definition) {
+    private Outcome downloadAndApplySnapshot(Slot slot, RunState state, LargeSegmentDefinitionV2 definition) {
         LargeSegmentDefinitionV2.File snapshot = definition.snapshot;
         if (snapshot == null) {
             return Outcome.retry(null);
         }
-        if (slot._cancelled || _shutdown.get()) {
+        boolean admitted;
+        synchronized (slot._lock) {
+            if (!isRunCurrent(slot, state._generation)) {
+                return Outcome.success();
+            }
+            admitted = _storage.canAdmit(slot._name, snapshot.keyCount);
+        }
+        if (!admitted || !isRunCurrent(slot, state._generation)) {
             return Outcome.success();
         }
-        if (!_storage.canAdmit(slot._name, snapshot.keyCount)) {
-            return Outcome.success();
-        }
-        if (slot._cancelled || _shutdown.get()) {
-            return Outcome.success();
-        }
-        LargeSegmentContentResult result = _contentClient.download(snapshot, () -> slot._cancelled || _shutdown.get());
+        LargeSegmentContentResult result = _contentClient.download(snapshot,
+                () -> !isRunCurrent(slot, state._generation));
         if (result instanceof LargeSegmentContentResult.Success) {
-            return fromSnapshotApplyResult(slot, _storage.applySnapshot(slot._name, startCn, definition.changeNumber,
-                    snapshot.keyCount, ((LargeSegmentContentResult.Success) result).decompressingStream()));
+            InputStream stream = ((LargeSegmentContentResult.Success) result).decompressingStream();
+            synchronized (slot._lock) {
+                if (!isRunCurrent(slot, state._generation)) {
+                    closeContentStream(slot._name, stream);
+                    return Outcome.success();
+                }
+                return fromSnapshotApplyResult(slot, _storage.applySnapshot(slot._name, state._startCn,
+                        definition.changeNumber, snapshot.keyCount, stream));
+            }
         }
         return fromContentResult(slot, result, true);
     }
 
-    private Outcome downloadAndApplyDelta(Slot slot, long startCn, long targetCn,
+    private Outcome downloadAndApplyDelta(Slot slot, RunState state, long targetCn,
                                           List<LargeSegmentDefinitionV2.File> files) {
         List<LargeSegmentProducerStorage.DeltaHop> hops = new ArrayList<>();
         boolean applied = false;
         try {
             for (LargeSegmentDefinitionV2.File file : files) {
-                if (slot._cancelled || _shutdown.get()) {
+                if (!isRunCurrent(slot, state._generation)) {
                     return Outcome.success();
                 }
-                LargeSegmentContentResult result = _contentClient.download(file, () -> slot._cancelled || _shutdown.get());
+                LargeSegmentContentResult result = _contentClient.download(file,
+                        () -> !isRunCurrent(slot, state._generation));
                 if (!(result instanceof LargeSegmentContentResult.Success)) {
                     return fromContentResult(slot, result, false);
                 }
@@ -453,8 +483,13 @@ public final class LargeSegmentSynchronizer {
                         fileWithChanges.targetChangeNumber(),
                         ((LargeSegmentContentResult.Success) result).decompressingStream()));
             }
-            applied = true;
-            return fromApplyResult(slot, _storage.applyDeltaChain(slot._name, startCn, targetCn, hops));
+            synchronized (slot._lock) {
+                if (!isRunCurrent(slot, state._generation)) {
+                    return Outcome.success();
+                }
+                applied = true;
+                return fromApplyResult(slot, _storage.applyDeltaChain(slot._name, state._startCn, targetCn, hops));
+            }
         } finally {
             if (!applied) {
                 closeHops(slot._name, hops);
@@ -531,7 +566,7 @@ public final class LargeSegmentSynchronizer {
         return outcome.withDiagnostics("content", failure.reason(), failure.statusCode(), failure.cause());
     }
 
-    private void finish(Slot slot, Trigger trigger, Outcome outcome) {
+    private void finish(Slot slot, Trigger trigger, long generation, Outcome outcome) {
         if (outcome._kind == OutcomeKind.STALE) {
             LOG.debug("Large segment {} changed while applying a generation; triggering a fresh sync", slot._name);
             synchronized (slot._lock) {
@@ -541,6 +576,15 @@ public final class LargeSegmentSynchronizer {
         }
         synchronized (slot._lock) {
             slot._running = false;
+            if (slot._generation != generation) {
+                if (slot._cancelled) {
+                    _storage.remove(slot._name);
+                    _slots.remove(slot._name, slot);
+                } else if (!_shutdown.get()) {
+                    startSlotIfIdle(slot);
+                }
+                return;
+            }
             logForbiddenOutcome(slot, outcome);
             if (slot._cancelled) {
                 _storage.remove(slot._name);
@@ -636,6 +680,7 @@ public final class LargeSegmentSynchronizer {
             return;
         }
         synchronized (slot._lock) {
+            slot._generation++;
             slot._cancelled = true;
             slot._pending = null;
             if (slot._retryTask != null) {
@@ -646,6 +691,18 @@ public final class LargeSegmentSynchronizer {
             if (!slot._running) {
                 _slots.remove(name, slot);
             }
+        }
+    }
+
+    private boolean isRunCurrent(Slot slot, long generation) {
+        return !slot._cancelled && slot._generation == generation && !_shutdown.get();
+    }
+
+    private static void closeContentStream(String name, InputStream stream) {
+        try (InputStream input = stream) {
+            // The stale generation was not handed to storage, so this run still owns the stream.
+        } catch (IOException e) {
+            LOG.warn("Error closing stale large segment {} content stream", name, e);
         }
     }
 
@@ -710,6 +767,11 @@ public final class LargeSegmentSynchronizer {
         return retryAfter == null || retryAfter.delaySeconds() == null
                 ? null
                 : TimeUnit.SECONDS.toMillis(retryAfter.delaySeconds());
+    }
+
+    @FunctionalInterface
+    interface ContentDownloader {
+        LargeSegmentContentResult download(LargeSegmentDefinitionV2.File file, BooleanSupplier cancelled);
     }
 
     private enum OutcomeKind {
@@ -791,12 +853,14 @@ public final class LargeSegmentSynchronizer {
         private final long _startCn;
         private final Long _since;
         private final boolean _forceFullSync;
+        private final long _generation;
         private boolean _refetchAfterContentNotFound = true;
 
-        RunState(long startCn, boolean forceFullSync) {
+        RunState(long startCn, boolean forceFullSync, long generation) {
             _startCn = startCn;
             _since = forceFullSync || startCn < 0 ? null : startCn;
             _forceFullSync = forceFullSync;
+            _generation = generation;
         }
     }
 
@@ -816,6 +880,7 @@ public final class LargeSegmentSynchronizer {
         private final Backoff _backoff = new Backoff(BACKOFF_BASE_MS, BACKOFF_MAX_MS);
         private boolean _running;
         private int _consecutiveRetries;
+        private volatile long _generation;
         private volatile boolean _cancelled;
         private String _lastForbiddenDiagnostic;
         private String _lastTerminalDiagnostic;
