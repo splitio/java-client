@@ -44,6 +44,7 @@ public final class LargeSegmentDefinitionUpdateNotification extends IncomingNoti
         return _entries;
     }
 
+    /** Dispatches only V2 updates; legacy V1 notifications are ignored. */
     @Override
     public void handler(NotificationProcessor notificationProcessor) {
         if (TYPE_V2.equals(_notificationType)) {

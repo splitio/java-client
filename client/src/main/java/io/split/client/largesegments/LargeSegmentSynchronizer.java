@@ -163,11 +163,23 @@ public final class LargeSegmentSynchronizer {
             if (!_references.contains(name) || changeNumber <= _storage.changeNumber(name)) {
                 return;
             }
-            long delayMs = intervalMs <= 0 ? 0 : Math.floorMod(_jitter.applyAsLong(intervalMs), intervalMs);
-            try {
-                _pollExecutor.schedule(() -> triggerPush(name, changeNumber), delayMs, TimeUnit.MILLISECONDS);
-            } catch (RuntimeException e) {
-                LOG.debug("Large segment push trigger could not be scheduled", e);
+            Slot slot = _slots.computeIfAbsent(name, Slot::new);
+            synchronized (slot._lock) {
+                if (slot._pushTask != null && !slot._pushTask.isDone()) {
+                    if (changeNumber <= slot._pushChangeNumber) {
+                        return;
+                    }
+                    slot._pushTask.cancel(false);
+                }
+                slot._pushChangeNumber = changeNumber;
+                long delayMs = intervalMs <= 0 ? 0 : Math.floorMod(_jitter.applyAsLong(intervalMs), intervalMs);
+                try {
+                    slot._pushTask = _pollExecutor.schedule(() -> triggerPush(slot, changeNumber), delayMs,
+                            TimeUnit.MILLISECONDS);
+                } catch (RuntimeException e) {
+                    slot._pushTask = null;
+                    LOG.debug("Large segment push trigger could not be scheduled", e);
+                }
             }
         }
     }
@@ -190,10 +202,16 @@ public final class LargeSegmentSynchronizer {
         }
     }
 
-    private void triggerPush(String name, long changeNumber) {
+    private void triggerPush(Slot slot, long changeNumber) {
         synchronized (_lifecycleLock) {
-            if (!_shutdown.get() && _references.contains(name) && changeNumber > _storage.changeNumber(name)) {
-                trigger(name, changeNumber, false);
+            synchronized (slot._lock) {
+                slot._pushTask = null;
+                if (changeNumber < slot._pushChangeNumber) {
+                    return;
+                }
+                if (!_shutdown.get() && _references.contains(slot._name) && changeNumber > _storage.changeNumber(slot._name)) {
+                    trigger(slot._name, changeNumber, false);
+                }
             }
         }
     }
@@ -290,6 +308,10 @@ public final class LargeSegmentSynchronizer {
                 if (slot._retryTask != null) {
                     slot._retryTask.cancel(false);
                     slot._retryTask = null;
+                }
+                if (slot._pushTask != null) {
+                    slot._pushTask.cancel(false);
+                    slot._pushTask = null;
                 }
             }
         }
@@ -739,6 +761,11 @@ public final class LargeSegmentSynchronizer {
                 slot._retryTask.cancel(false);
                 slot._retryTask = null;
             }
+            if (slot._pushTask != null) {
+                slot._pushTask.cancel(false);
+                slot._pushTask = null;
+            }
+            slot._pushChangeNumber = 0;
             _storage.remove(name);
             if (!slot._running) {
                 _slots.remove(name, slot);
@@ -943,6 +970,8 @@ public final class LargeSegmentSynchronizer {
         private String _lastTerminalDiagnostic;
         private Trigger _pending;
         private ScheduledFuture<?> _retryTask;
+        private ScheduledFuture<?> _pushTask;
+        private long _pushChangeNumber;
 
         Slot(String name) {
             _name = name;

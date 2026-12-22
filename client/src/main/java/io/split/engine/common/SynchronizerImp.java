@@ -175,6 +175,7 @@ public class SynchronizerImp implements Synchronizer {
         }
     }
 
+    /** Schedules a large-segment update through the coordinator when configured. */
     @Override
     public void onLargeSegmentDefinitionUpdate(String name, long changeNumber, long intervalMs) {
         if (_largeSegmentSynchronizer != null) {
@@ -182,6 +183,7 @@ public class SynchronizerImp implements Synchronizer {
         }
     }
 
+    /** Coalesces malformed large-segment updates into a fallback sweep when configured. */
     @Override
     public void onLargeSegmentDefinitionUpdateError() {
         if (_largeSegmentSynchronizer != null) {

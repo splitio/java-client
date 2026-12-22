@@ -1115,6 +1115,67 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers definitionUpdatesCoalescePendingPush. */
+    @Test
+    public void definitionUpdatesCoalescePendingPush() throws Exception {
+        try (Fixture fixture = new Fixture(500, new InMemoryLargeSegmentStorage(1), upperBound -> upperBound - 1)) {
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    return new MockResponse().setResponseCode(304);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.server.getRequestCount() == 1);
+            for (int changeNumber = 1; changeNumber <= 10; changeNumber++) {
+                fixture.synchronizer.onDefinitionUpdate("seg", changeNumber, 500);
+            }
+            Thread.sleep(100);
+            Assert.assertEquals(1, fixture.server.getRequestCount());
+            await(() -> fixture.server.getRequestCount() == 2);
+            Thread.sleep(550);
+            Assert.assertEquals(2, fixture.server.getRequestCount());
+        }
+    }
+
+    /** Covers removedReferenceCancelsPendingPush. */
+    @Test
+    public void removedReferenceCancelsPendingPush() throws Exception {
+        try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(1), upperBound -> upperBound - 1)) {
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    return new MockResponse().setResponseCode(304);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.server.getRequestCount() == 1);
+            fixture.synchronizer.onDefinitionUpdate("seg", 1, 10000);
+            fixture.synchronizer.onDefinitionsChanged(Collections.emptySet());
+            Thread.sleep(100);
+            Assert.assertEquals(1, fixture.server.getRequestCount());
+        }
+    }
+
+    /** Covers shutdownCancelsPendingPush. */
+    @Test
+    public void shutdownCancelsPendingPush() throws Exception {
+        try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(1), upperBound -> upperBound - 1)) {
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    return new MockResponse().setResponseCode(304);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.server.getRequestCount() == 1);
+            fixture.synchronizer.onDefinitionUpdate("seg", 1, 10000);
+            fixture.synchronizer.shutdown();
+            Thread.sleep(100);
+            Assert.assertEquals(1, fixture.server.getRequestCount());
+        }
+    }
+
     private static void assertInertCoordinator(Supplier<LargeSegmentSynchronizer> constructor) {
         LargeSegmentSynchronizer coordinator = constructor.get();
         coordinator.onDefinitionsChanged(Collections.singleton("seg"));
