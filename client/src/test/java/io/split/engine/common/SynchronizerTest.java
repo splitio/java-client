@@ -114,6 +114,21 @@ public class SynchronizerTest {
     }
 
     @Test
+    public void sharedDefinitionCallbackIsUsedAndContained() {
+        Runnable callback = Mockito.mock(Runnable.class);
+        SynchronizerImp synchronizer = new SynchronizerImp(_splitTasks, _splitFetcher, _splitCacheProducer,
+                _segmentCacheProducer, _ruleBasedSegmentCacheProducer, 50, 10, 5, new HashSet<>(),
+                SdkEventsNotifier.NOOP, null, callback);
+
+        synchronizer.onDefinitionsChanged();
+        Mockito.doThrow(new RuntimeException("callback failure")).when(callback).run();
+        synchronizer.onDefinitionsChanged();
+
+        Mockito.verify(callback, Mockito.times(2)).run();
+        Mockito.verify(_splitCacheProducer, Mockito.never()).getLargeSegments();
+    }
+
+    @Test
     public void onDefinitionsChangedMergesSplitAndRuleBasedLargeSegments() throws Exception {
         MockWebServer server = new MockWebServer();
         server.start();

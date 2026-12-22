@@ -55,6 +55,7 @@ public class SynchronizerImp implements Synchronizer {
     private final String _sets;
     private final SdkEventsNotifier _notifier;
     private final LargeSegmentSynchronizer _largeSegmentSynchronizer;
+    private final Runnable _largeSegmentDefinitionsChanged;
 
     public SynchronizerImp(SplitTasks splitTasks,
                            SplitFetcher splitFetcher,
@@ -96,6 +97,25 @@ public class SynchronizerImp implements Synchronizer {
                            HashSet<String> sets,
                            SdkEventsNotifier notifier,
                            LargeSegmentSynchronizer largeSegmentSynchronizer) {
+        this(splitTasks, splitFetcher, splitCacheProducer, segmentCacheProducer, ruleBasedSegmentCacheProducer,
+                onDemandFetchRetryDelayMs, onDemandFetchMaxRetries, failedAttemptsBeforeLogging, sets, notifier,
+                largeSegmentSynchronizer, null);
+    }
+
+    /** Creates a synchronizer with optional large-segment coordination and a shared definition callback. */
+    public SynchronizerImp(SplitTasks splitTasks,
+                           SplitFetcher splitFetcher,
+                           SplitCacheProducer splitCacheProducer,
+                           SegmentCacheProducer segmentCacheProducer,
+                           RuleBasedSegmentCacheProducer ruleBasedSegmentCacheProducer,
+                           int onDemandFetchRetryDelayMs,
+                           int onDemandFetchMaxRetries,
+                           int failedAttemptsBeforeLogging,
+                           HashSet<String> sets,
+                           SdkEventsNotifier notifier,
+                           LargeSegmentSynchronizer largeSegmentSynchronizer,
+                           Runnable largeSegmentDefinitionsChanged) {
+        _largeSegmentDefinitionsChanged = largeSegmentDefinitionsChanged;
         _largeSegmentSynchronizer = largeSegmentSynchronizer;
         _notifier = checkNotNull(notifier);
         _splitSynchronizationTask = checkNotNull(splitTasks.getSplitSynchronizationTask());
@@ -122,6 +142,14 @@ public class SynchronizerImp implements Synchronizer {
 
     @Override
     public void onDefinitionsChanged() {
+        if (_largeSegmentDefinitionsChanged != null) {
+            try {
+                _largeSegmentDefinitionsChanged.run();
+            } catch (RuntimeException e) {
+                _log.warn("Large segment reference reconciliation failed; synchronization will continue", e);
+            }
+            return;
+        }
         if (_largeSegmentSynchronizer == null) {
             return;
         }

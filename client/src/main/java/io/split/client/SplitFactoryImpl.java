@@ -283,11 +283,12 @@ public class SplitFactoryImpl implements SplitFactory {
 
         SplitParser splitParser = new SplitParser();
         RuleBasedSegmentParser ruleBasedSegmentParser = new RuleBasedSegmentParser();
+        Runnable largeSegmentDefinitionsChanged = _largeSegmentSynchronizer == null ? null
+                : () -> updateLargeSegmentReferences(_largeSegmentSynchronizer, splitCache, ruleBasedSegmentCache);
         // SplitFetcher
         _splitFetcher = buildSplitFetcher(splitCache, splitParser, flagSetsFilter,
                 ruleBasedSegmentParser, ruleBasedSegmentCache, config.isSdkEndpointOverridden(), notifier,
-                _largeSegmentSynchronizer == null ? null
-                        : () -> updateLargeSegmentReferences(_largeSegmentSynchronizer, splitCache, ruleBasedSegmentCache));
+                largeSegmentDefinitionsChanged);
 
         // SplitSynchronizationTask
         _splitSynchronizationTask = new SplitSynchronizationTask(_splitFetcher,
@@ -346,7 +347,8 @@ public class SplitFactoryImpl implements SplitFactory {
 
         _syncManager = SyncManagerImp.build(splitTasks, _splitFetcher, splitCache, splitAPI,
                 segmentCache, _gates, _telemetryStorageProducer, _telemetrySynchronizer, config, splitParser,
-                ruleBasedSegmentParser, flagSetsFilter, ruleBasedSegmentCache, notifier, _largeSegmentSynchronizer);
+                ruleBasedSegmentParser, flagSetsFilter, ruleBasedSegmentCache, notifier, _largeSegmentSynchronizer,
+                largeSegmentDefinitionsChanged);
         _syncManager.start();
 
         // DestroyOnShutDown

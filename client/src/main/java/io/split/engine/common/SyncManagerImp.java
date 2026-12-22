@@ -155,6 +155,28 @@ public class SyncManagerImp implements SyncManager {
                                        RuleBasedSegmentCache ruleBasedSegmentCache,
                                        SdkEventsNotifier notifier,
                                        LargeSegmentSynchronizer largeSegmentSynchronizer) {
+        return build(splitTasks, splitFetcher, splitCacheProducer, splitAPI, segmentCacheProducer, gates,
+                telemetryRuntimeProducer, telemetrySynchronizer, config, splitParser, ruleBasedSegmentParser,
+                flagSetsFilter, ruleBasedSegmentCache, notifier, largeSegmentSynchronizer, null);
+    }
+
+    /** Builds a sync manager with large-segment coordination and a shared definition callback. */
+    public static SyncManagerImp build(SplitTasks splitTasks,
+                                       SplitFetcher splitFetcher,
+                                       SplitCacheProducer splitCacheProducer,
+                                       SplitAPI splitAPI,
+                                       SegmentCacheProducer segmentCacheProducer,
+                                       SDKReadinessGates gates,
+                                       TelemetryRuntimeProducer telemetryRuntimeProducer,
+                                       TelemetrySynchronizer telemetrySynchronizer,
+                                       SplitClientConfig config,
+                                       SplitParser splitParser,
+                                       RuleBasedSegmentParser ruleBasedSegmentParser,
+                                       FlagSetsFilter flagSetsFilter,
+                                       RuleBasedSegmentCache ruleBasedSegmentCache,
+                                       SdkEventsNotifier notifier,
+                                       LargeSegmentSynchronizer largeSegmentSynchronizer,
+                                       Runnable largeSegmentDefinitionsChanged) {
         LinkedBlockingQueue<PushManager.Status> pushMessages = new LinkedBlockingQueue<>();
         Synchronizer synchronizer = new SynchronizerImp(splitTasks,
                                         splitFetcher,
@@ -166,7 +188,8 @@ public class SyncManagerImp implements SyncManager {
                                         config.failedAttemptsBeforeLogging(),
                                         config.getSetsFilter(),
                                         notifier,
-                                        largeSegmentSynchronizer);
+                                        largeSegmentSynchronizer,
+                                        largeSegmentDefinitionsChanged);
 
         PushManager pushManager = PushManagerImp.build(synchronizer,
                                                         config.streamingServiceURL(),
