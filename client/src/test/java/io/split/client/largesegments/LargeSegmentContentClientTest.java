@@ -423,6 +423,22 @@ public class LargeSegmentContentClientTest {
     }
 
     @Test
+    public void cancellationCallbackFailureDoesNotEscapeOrCallHttp() throws Exception {
+        byte[] content = bytes("content");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            LargeSegmentContentResult result = client(server, apache).download(
+                    file(server.url("/content").uri(), content, 0, hash(content)), () -> {
+                        throw new RuntimeException("cancellation failure");
+                    });
+
+            Assert.assertTrue(result instanceof LargeSegmentContentResult.Cancelled);
+            Assert.assertEquals(0, server.getRequestCount());
+            server.shutdown();
+        }
+    }
+
+    @Test
     public void cancellationBeforeRequestDoesNotCallHttp() throws Exception {
         byte[] content = bytes("content");
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {

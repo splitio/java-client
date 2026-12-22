@@ -4,6 +4,8 @@ import com.google.common.net.InetAddresses;
 import io.split.auth.AuthError;
 import io.split.client.dtos.LargeSegmentDefinitionV2;
 import org.apache.hc.core5.http.HttpStatus;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -23,6 +25,7 @@ import java.util.function.BooleanSupplier;
 import java.util.zip.GZIPInputStream;
 
 public final class LargeSegmentContentClient {
+    private static final Logger LOG = LoggerFactory.getLogger(LargeSegmentContentClient.class);
     public static final String SIZE_MISMATCH = "size_mismatch";
     public static final String HASH_MISMATCH = "hash_mismatch";
     public static final String FORMAT_MISMATCH = "format_mismatch";
@@ -62,7 +65,7 @@ public final class LargeSegmentContentClient {
     public LargeSegmentContentResult download(LargeSegmentDefinitionV2.File file, BooleanSupplier cancelled) {
         Objects.requireNonNull(file, "file");
         Objects.requireNonNull(cancelled, "cancelled");
-        if (cancelled.getAsBoolean()) {
+        if (isCancelled(cancelled)) {
             return new LargeSegmentContentResult.Cancelled();
         }
         final URI target;
@@ -108,7 +111,7 @@ public final class LargeSegmentContentClient {
             int currentChunkSize = 0;
             long actualSize = 0;
             while (true) {
-                if (cancelled.getAsBoolean()) {
+                if (isCancelled(cancelled)) {
                     return new LargeSegmentContentResult.Cancelled();
                 }
                 int read = body.read(currentChunk, currentChunkSize, BUFFER_SIZE - currentChunkSize);
@@ -215,6 +218,15 @@ public final class LargeSegmentContentClient {
             return InetAddresses.forString(address).isLoopbackAddress();
         } catch (IllegalArgumentException e) {
             return false;
+        }
+    }
+
+    private static boolean isCancelled(BooleanSupplier cancelled) {
+        try {
+            return cancelled.getAsBoolean();
+        } catch (RuntimeException e) {
+            LOG.warn("Large segment content download cancelled because the cancellation callback failed", e);
+            return true;
         }
     }
 
