@@ -576,7 +576,8 @@ public class LargeSegmentSynchronizerTest {
         InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(1));
         try (Fixture fixture = new Fixture(10000, spy)) {
             Mockito.doReturn(new LargeSegmentProducerStorage.StaleCommit()).doCallRealMethod().when(spy)
-                    .applySnapshot(Mockito.anyString(), Mockito.anyLong(), Mockito.anyLong(), Mockito.anyInt(), Mockito.any());
+                    .applySnapshot(Mockito.any(), Mockito.anyString(), Mockito.anyLong(), Mockito.anyLong(),
+                            Mockito.anyInt(), Mockito.any());
             fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/snapshot1", 1)));
             fixture.server.enqueue(new MockResponse().setBody("a\n"));
             fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 2, "/snapshot2", 1)));
@@ -593,7 +594,8 @@ public class LargeSegmentSynchronizerTest {
         InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(1));
         try (Fixture fixture = new Fixture(10000, spy)) {
             Mockito.doReturn(new LargeSegmentProducerStorage.Invalid("snapshot_invalid")).doCallRealMethod().when(spy)
-                    .applySnapshot(Mockito.anyString(), Mockito.anyLong(), Mockito.anyLong(), Mockito.anyInt(), Mockito.any());
+                    .applySnapshot(Mockito.any(), Mockito.anyString(), Mockito.anyLong(), Mockito.anyLong(),
+                            Mockito.anyInt(), Mockito.any());
             fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/snapshot1", 1)));
             fixture.server.enqueue(new MockResponse().setBody("a\n"));
             fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 2, "/snapshot2", 1)));
@@ -610,7 +612,8 @@ public class LargeSegmentSynchronizerTest {
         InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(1));
         try (Fixture fixture = new Fixture(10000, spy)) {
             Mockito.doReturn(new LargeSegmentProducerStorage.CapacityExceeded()).when(spy)
-                    .applySnapshot(Mockito.anyString(), Mockito.anyLong(), Mockito.anyLong(), Mockito.anyInt(), Mockito.any());
+                    .applySnapshot(Mockito.any(), Mockito.anyString(), Mockito.anyLong(), Mockito.anyLong(),
+                            Mockito.anyInt(), Mockito.any());
             fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/snapshot", 1)));
             fixture.server.enqueue(new MockResponse().setBody("a\n"));
             fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));

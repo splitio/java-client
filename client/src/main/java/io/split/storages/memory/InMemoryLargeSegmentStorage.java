@@ -79,19 +79,29 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
 
     @Override
     public boolean canAdmit(String name, long k) {
+        return canAdmit(commitToken(name), name, k);
+    }
+
+    @Override
+    public CommitToken commitToken(String name) {
+        return start(name);
+    }
+
+    @Override
+    public boolean canAdmit(CommitToken token, String name, long k) {
         if (k < 0) {
             return false;
         }
-        AtomicReference<Generation> slot = slot(name);
+        BuildStart start = commitStart(token);
         synchronized (_writerLock) {
-            if (_segments.get(name) != slot) {
+            if (_segments.get(name) != start._slot || start._slot.get() != start._generation) {
                 return false;
             }
-            Generation current = slot.get();
+            Generation current = start._generation;
             if (!wouldExceed(k, keyCount(current))) {
                 return true;
             }
-            slot.set(new Generation(State.CAPACITY_EXCEEDED, diagnosticCn(current), NO_KEYS, NO_OFFSETS));
+            start._slot.set(new Generation(State.CAPACITY_EXCEEDED, diagnosticCn(current), NO_KEYS, NO_OFFSETS));
             _totalKeys -= keyCount(current);
             logCapacityExceeded(name, k);
             return false;
@@ -100,7 +110,13 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
 
     @Override
     public ApplyResult applySnapshot(String name, long expectedStartCn, long targetCn, long k, InputStream decompressingStream) {
-        BuildStart start = start(name);
+        return applySnapshot(commitToken(name), name, expectedStartCn, targetCn, k, decompressingStream);
+    }
+
+    @Override
+    public ApplyResult applySnapshot(CommitToken token, String name, long expectedStartCn, long targetCn, long k,
+                                     InputStream decompressingStream) {
+        BuildStart start = commitStart(token);
         KeyData candidate;
         try {
             candidate = parseSnapshot(decompressingStream);
@@ -134,16 +150,21 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
 
     @Override
     public ApplyResult applyDeltaChain(String name, long expectedStartCn, long targetCn, List<DeltaHop> orderedHops) {
+        return applyDeltaChain(commitToken(name), name, expectedStartCn, targetCn, orderedHops);
+    }
+
+    @Override
+    public ApplyResult applyDeltaChain(CommitToken token, String name, long expectedStartCn, long targetCn,
+                                       List<DeltaHop> orderedHops) {
         try {
-            return applyDeltaChainInternal(name, expectedStartCn, targetCn, orderedHops);
+            return applyDeltaChainInternal(name, commitStart(token), expectedStartCn, targetCn, orderedHops);
         } finally {
             closeDeltaStreams(name, orderedHops);
         }
     }
 
-    private ApplyResult applyDeltaChainInternal(String name, long expectedStartCn, long targetCn,
+    private ApplyResult applyDeltaChainInternal(String name, BuildStart start, long expectedStartCn, long targetCn,
                                                 List<DeltaHop> orderedHops) {
-        BuildStart start = start(name);
         Generation base = start._generation;
         if (base == null || (base._state != State.VALID && base._state != State.EMPTY)) {
             return new Invalid(DELTA_INVALID);
@@ -183,7 +204,12 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
 
     @Override
     public ApplyResult setEmpty(String name, long expectedStartCn, long cn) {
-        BuildStart start = start(name);
+        return setEmpty(commitToken(name), name, expectedStartCn, cn);
+    }
+
+    @Override
+    public ApplyResult setEmpty(CommitToken token, String name, long expectedStartCn, long cn) {
+        BuildStart start = commitStart(token);
         synchronized (_writerLock) {
             if (!canCommit(name, start, expectedStartCn)) {
                 return new StaleCommit();
@@ -235,6 +261,13 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
         AtomicReference<Generation> newSlot = new AtomicReference<>();
         AtomicReference<Generation> existing = _segments.putIfAbsent(name, newSlot);
         return existing == null ? newSlot : existing;
+    }
+
+    private static BuildStart commitStart(CommitToken token) {
+        if (!(token instanceof BuildStart)) {
+            throw new IllegalArgumentException("Invalid large segment commit token");
+        }
+        return (BuildStart) token;
     }
 
     private BuildStart start(String name) {
@@ -427,7 +460,7 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
         return generation == null || generation._state != State.VALID ? 0 : generation.keyCount();
     }
 
-    private static final class BuildStart {
+    private static final class BuildStart implements CommitToken {
         private final AtomicReference<Generation> _slot;
         private final Generation _generation;
 

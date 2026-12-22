@@ -9,6 +9,10 @@ public interface LargeSegmentProducerStorage {
     String DELTA_INVALID = "delta_invalid";
     String STREAM_ERROR = "stream_error";
 
+    /** Opaque storage identity captured before a build and validated at commit. */
+    interface CommitToken {
+    }
+
     interface ApplyResult {
     }
 
@@ -98,12 +102,29 @@ public interface LargeSegmentProducerStorage {
 
     boolean canAdmit(String name, long k);
 
+    /** Captures the current storage slot and generation for a conditional commit. */
+    CommitToken commitToken(String name);
+
+    /** Checks capacity only if the captured storage generation is still current. */
+    boolean canAdmit(CommitToken token, String name, long k);
+
     ApplyResult applySnapshot(String name, long expectedStartCn, long targetCn, long k, InputStream decompressingStream);
+
+    /** Applies a snapshot only if the captured storage generation is still current. */
+    ApplyResult applySnapshot(CommitToken token, String name, long expectedStartCn, long targetCn, long k,
+                              InputStream decompressingStream);
 
     /** The implementation closes every hop stream before returning, on success and failure. */
     ApplyResult applyDeltaChain(String name, long expectedStartCn, long targetCn, List<DeltaHop> orderedHops);
 
+    /** Applies a delta chain conditionally and closes every hop stream before returning. */
+    ApplyResult applyDeltaChain(CommitToken token, String name, long expectedStartCn, long targetCn,
+                                List<DeltaHop> orderedHops);
+
     ApplyResult setEmpty(String name, long expectedStartCn, long cn);
+
+    /** Sets the empty state only if the captured storage generation is still current. */
+    ApplyResult setEmpty(CommitToken token, String name, long expectedStartCn, long cn);
 
     void remove(String name);
 

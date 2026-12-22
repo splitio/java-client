@@ -313,6 +313,19 @@ public class InMemoryLargeSegmentStorageTest {
         Assert.assertEquals(1, unread._closeCalls);
     }
 
+    /** Covers commitTokenRejectsApplyAfterRemoveAndRecreate. */
+    @Test
+    public void commitTokenRejectsApplyAfterRemoveAndRecreate() {
+        InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(1);
+        LargeSegmentProducerStorage.CommitToken token = storage.commitToken("segment");
+        storage.remove("segment");
+        Assert.assertTrue(storage.canAdmit("segment", 1));
+        LargeSegmentProducerStorage.ApplyResult result = storage.applySnapshot(token, "segment", -1, 1, 1,
+                new ByteArrayInputStream("stale\n".getBytes(StandardCharsets.UTF_8)));
+        Assert.assertTrue(result instanceof LargeSegmentProducerStorage.StaleCommit);
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY, storage.contains("segment", "stale").state());
+    }
+
     /** Covers capacityLogDiagnosticsAreBounded. */
     @Test
     public void capacityLogDiagnosticsAreBounded() {

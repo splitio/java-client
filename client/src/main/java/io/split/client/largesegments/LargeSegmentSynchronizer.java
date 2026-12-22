@@ -306,7 +306,8 @@ public final class LargeSegmentSynchronizer {
     private void runSlot(Slot slot, Trigger trigger) {
         long generation = slot._generation;
         try {
-            RunState state = new RunState(_storage.changeNumber(slot._name), trigger._forceFullSync, generation);
+            RunState state = new RunState(_storage.commitToken(slot._name), _storage.changeNumber(slot._name),
+                    trigger._forceFullSync, generation);
             synchronize(slot, state).whenComplete((outcome, error) -> {
                 if (error != null || outcome == null) {
                     outcome = failedOutcome(slot, error);
@@ -372,7 +373,7 @@ public final class LargeSegmentSynchronizer {
                 return CompletableFuture.completedFuture(Outcome.success());
             }
             return CompletableFuture.completedFuture(fromApplyResult(slot,
-                    _storage.setEmpty(slot._name, state._startCn, definition.changeNumber)));
+                    _storage.setEmpty(state._commitToken, slot._name, state._startCn, definition.changeNumber)));
         }
         if (!LargeSegmentDefinitionV2.TYPE_NEW_DEFINITION.equals(definition.type)) {
             return CompletableFuture.completedFuture(Outcome.retry(null));
@@ -439,7 +440,7 @@ public final class LargeSegmentSynchronizer {
         if (!isRunCurrent(slot, state._generation)) {
             return Outcome.success();
         }
-        boolean admitted = _storage.canAdmit(slot._name, snapshot.keyCount);
+        boolean admitted = _storage.canAdmit(state._commitToken, slot._name, snapshot.keyCount);
         if (!admitted || !isRunCurrent(slot, state._generation)) {
             return Outcome.success();
         }
@@ -451,7 +452,7 @@ public final class LargeSegmentSynchronizer {
                 closeContentStream(slot._name, stream);
                 return Outcome.success();
             }
-            return fromSnapshotApplyResult(slot, _storage.applySnapshot(slot._name, state._startCn,
+            return fromSnapshotApplyResult(slot, _storage.applySnapshot(state._commitToken, slot._name, state._startCn,
                     definition.changeNumber, snapshot.keyCount, stream));
         }
         return fromContentResult(slot, result, true);
@@ -480,7 +481,8 @@ public final class LargeSegmentSynchronizer {
                 return Outcome.success();
             }
             applied = true;
-            return fromApplyResult(slot, _storage.applyDeltaChain(slot._name, state._startCn, targetCn, hops));
+            return fromApplyResult(slot,
+                    _storage.applyDeltaChain(state._commitToken, slot._name, state._startCn, targetCn, hops));
         } finally {
             if (!applied) {
                 closeHops(slot._name, hops);
@@ -841,13 +843,16 @@ public final class LargeSegmentSynchronizer {
     }
 
     private static final class RunState {
+        private final LargeSegmentProducerStorage.CommitToken _commitToken;
         private final long _startCn;
         private final Long _since;
         private final boolean _forceFullSync;
         private final long _generation;
         private boolean _refetchAfterContentNotFound = true;
 
-        RunState(long startCn, boolean forceFullSync, long generation) {
+        RunState(LargeSegmentProducerStorage.CommitToken commitToken, long startCn,
+                 boolean forceFullSync, long generation) {
+            _commitToken = commitToken;
             _startCn = startCn;
             _since = forceFullSync || startCn < 0 ? null : startCn;
             _forceFullSync = forceFullSync;
