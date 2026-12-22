@@ -77,6 +77,13 @@ public class LargeSegmentNotificationProcessorTest {
                 .onLargeSegmentDefinitionUpdate(Mockito.anyString(), Mockito.anyLong(), Mockito.anyLong());
     }
 
+    /** Verifies a null generic envelope uses fallback instead of throwing. */
+    @Test
+    public void nullGenericDataTriggersFallback() {
+        _processor.process(new LargeSegmentDefinitionUpdateNotification(null));
+        Mockito.verify(_synchronizer).onLargeSegmentDefinitionUpdateError();
+    }
+
     /** Verifies a null notification uses fallback without throwing. */
     @Test
     public void nullNotificationTriggersFallback() {

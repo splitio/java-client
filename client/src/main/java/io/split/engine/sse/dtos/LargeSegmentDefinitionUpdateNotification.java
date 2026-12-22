@@ -17,9 +17,11 @@ public final class LargeSegmentDefinitionUpdateNotification extends IncomingNoti
     private final String _notificationType;
     private final List<Entry> _entries;
 
-    /** Creates a notification from its generic envelope. */
+    /** Creates a notification from its generic envelope; null data produces an invalid V2 notification. */
     public LargeSegmentDefinitionUpdateNotification(GenericNotificationData data) {
-        this(data.getNotificationType(), data.getChannel(), data.getLargeSegments());
+        this(data == null ? TYPE_V2 : data.getNotificationType(),
+                data == null ? null : data.getChannel(),
+                data == null ? null : data.getLargeSegments());
     }
 
     /** Creates a notification with an immutable snapshot of its entries. */
