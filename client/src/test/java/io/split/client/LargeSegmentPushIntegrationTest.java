@@ -15,6 +15,7 @@ import javax.ws.rs.sse.OutboundSseEvent;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** End-to-end large-segment push and polling recovery coverage. */
 public class LargeSegmentPushIntegrationTest {
@@ -24,7 +25,8 @@ public class LargeSegmentPushIntegrationTest {
     /** Verifies snapshot, SSE delta, empty, and streaming-down polling synchronization. */
     @Test
     public void pushAndPollingSynchronizeLargeSegments() throws Exception {
-        SplitMockServer splitServer = new SplitMockServer(new LargeSegmentDispatcher());
+        LargeSegmentDispatcher dispatcher = new LargeSegmentDispatcher();
+        SplitMockServer splitServer = new SplitMockServer(dispatcher);
         SSEMockServer.SseEventQueue events = new SSEMockServer.SseEventQueue();
         SSEMockServer sseServer = new SSEMockServer(events, (token, version, channels) -> new Pair<>(null, true));
         SplitFactory factory = null;
@@ -59,6 +61,7 @@ public class LargeSegmentPushIntegrationTest {
             events.push(SSEMockServer.CONNECTION_CLOSED_BY_REMOTE_HOST);
             Awaitility.await().atMost(15, TimeUnit.SECONDS)
                     .until(() -> "on".equals(client.getTreatment("carol", FLAG)));
+            Assert.assertEquals(1, dispatcher.authRequests());
         } finally {
             if (factory != null) {
                 factory.destroy();
@@ -77,10 +80,13 @@ public class LargeSegmentPushIntegrationTest {
     }
 
     private static final class LargeSegmentDispatcher extends Dispatcher {
+        private final AtomicInteger _authRequests = new AtomicInteger();
+
         @Override
         public MockResponse dispatch(RecordedRequest request) {
             String path = request.getPath();
             if ("/api/v3/auth".equals(request.getRequestUrl().encodedPath())) {
+                _authRequests.incrementAndGet();
                 return new MockResponse().setBody("{\"token\":\"" + jwt() + "\",\"config\":{\"streaming\":{\"enabled\":true}}}");
             }
             if ("/api/splitChanges".equals(request.getRequestUrl().encodedPath())) {
@@ -116,6 +122,10 @@ public class LargeSegmentPushIntegrationTest {
                 return new MockResponse().setBody("carol\n");
             }
             return new MockResponse().setResponseCode(200).setBody("{}");
+        }
+
+        private int authRequests() {
+            return _authRequests.get();
         }
 
         private static String newDefinition(RecordedRequest request, long changeNumber,

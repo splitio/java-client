@@ -349,7 +349,7 @@ public class SplitFactoryImpl implements SplitFactory {
         _syncManager = SyncManagerImp.build(splitTasks, _splitFetcher, splitCache, splitAPI,
                 segmentCache, _gates, _telemetryStorageProducer, _telemetrySynchronizer, config, splitParser,
                 ruleBasedSegmentParser, flagSetsFilter, ruleBasedSegmentCache, notifier, _largeSegmentSynchronizer,
-                largeSegmentDefinitionsChanged);
+                largeSegmentDefinitionsChanged, _largeSegmentTokenSource);
         _syncManager.start();
 
         // DestroyOnShutDown

@@ -2,6 +2,7 @@ package io.split.engine.sse;
 
 import com.google.gson.JsonObject;
 import io.split.auth.AuthError;
+import io.split.auth.Grant;
 import io.split.auth.TokenSource;
 import io.split.client.RequestDecorator;
 import io.split.client.utils.Json;
@@ -92,10 +93,33 @@ public class V3AuthApiClientTest {
         Assert.assertTrue(new V3AuthApiClient(fetcher).Authenticate().isPushEnabled());
     }
 
+    /** Verifies streaming reuses the factory token source and forces later grants to refresh. */
+    @Test
+    public void factoryTokenSourceIsSharedAndRefreshed() throws Exception {
+        TokenSource tokenSource = Mockito.mock(TokenSource.class);
+        Grant initial = new Grant(jwt(), 3600, null);
+        Grant refreshed = new Grant(jwt(), 3600, null);
+        Mockito.when(tokenSource.current()).thenReturn(initial);
+        Mockito.when(tokenSource.refresh(initial)).thenReturn(refreshed);
+        V3AuthApiClient client = new V3AuthApiClient(tokenSource);
+        Assert.assertTrue(client.Authenticate().isPushEnabled());
+        Assert.assertTrue(client.Authenticate().isPushEnabled());
+        Mockito.verify(tokenSource, Mockito.times(1)).current();
+        Mockito.verify(tokenSource, Mockito.times(1)).refresh(initial);
+    }
+
+    /** Verifies malformed tokens from the shared source remain retryable. */
+    @Test
+    public void malformedFactoryTokenIsRetryable() throws Exception {
+        TokenSource tokenSource = Mockito.mock(TokenSource.class);
+        Mockito.when(tokenSource.current()).thenThrow(new AuthError("invalid_token", false));
+        Assert.assertTrue(new V3AuthApiClient(tokenSource).Authenticate().isRetry());
+    }
+
     /** Verifies a missing fetcher remains retryable instead of throwing. */
     @Test
     public void nullFetcherIsRetryable() {
-        AuthenticationResponse response = new V3AuthApiClient(null).Authenticate();
+        AuthenticationResponse response = new V3AuthApiClient((TokenSource.Fetcher) null).Authenticate();
         Assert.assertFalse(response.isPushEnabled());
         Assert.assertTrue(response.isRetry());
     }

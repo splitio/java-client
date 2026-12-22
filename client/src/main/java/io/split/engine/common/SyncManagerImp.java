@@ -1,6 +1,7 @@
 package io.split.engine.common;
 
 import com.google.common.annotations.VisibleForTesting;
+import io.split.auth.TokenSource;
 import io.split.client.ApiKeyCounter;
 import io.split.client.SplitClientConfig;
 import io.split.client.api.SdkEventMetadata;
@@ -177,6 +178,30 @@ public class SyncManagerImp implements SyncManager {
                                        SdkEventsNotifier notifier,
                                        LargeSegmentSynchronizer largeSegmentSynchronizer,
                                        Runnable largeSegmentDefinitionsChanged) {
+        return build(splitTasks, splitFetcher, splitCacheProducer, splitAPI, segmentCacheProducer, gates,
+                telemetryRuntimeProducer, telemetrySynchronizer, config, splitParser, ruleBasedSegmentParser,
+                flagSetsFilter, ruleBasedSegmentCache, notifier, largeSegmentSynchronizer,
+                largeSegmentDefinitionsChanged, null);
+    }
+
+    /** Builds a sync manager with large-segment coordination and its factory-owned token source. */
+    public static SyncManagerImp build(SplitTasks splitTasks,
+                                       SplitFetcher splitFetcher,
+                                       SplitCacheProducer splitCacheProducer,
+                                       SplitAPI splitAPI,
+                                       SegmentCacheProducer segmentCacheProducer,
+                                       SDKReadinessGates gates,
+                                       TelemetryRuntimeProducer telemetryRuntimeProducer,
+                                       TelemetrySynchronizer telemetrySynchronizer,
+                                       SplitClientConfig config,
+                                       SplitParser splitParser,
+                                       RuleBasedSegmentParser ruleBasedSegmentParser,
+                                       FlagSetsFilter flagSetsFilter,
+                                       RuleBasedSegmentCache ruleBasedSegmentCache,
+                                       SdkEventsNotifier notifier,
+                                       LargeSegmentSynchronizer largeSegmentSynchronizer,
+                                       Runnable largeSegmentDefinitionsChanged,
+                                       TokenSource largeSegmentTokenSource) {
         LinkedBlockingQueue<PushManager.Status> pushMessages = new LinkedBlockingQueue<>();
         Synchronizer synchronizer = new SynchronizerImp(splitTasks,
                                         splitFetcher,
@@ -204,7 +229,8 @@ public class SyncManagerImp implements SyncManager {
                                                         ruleBasedSegmentCache,
                                                         ruleBasedSegmentParser,
                                                         notifier,
-                                                        largeSegmentSynchronizer != null);
+                                                        largeSegmentSynchronizer != null,
+                                                        largeSegmentTokenSource);
 
         return new SyncManagerImp(splitTasks,
                                   config.streamingEnabled(),
