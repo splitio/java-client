@@ -1,6 +1,7 @@
 package io.split.engine.common;
 
 import com.google.common.annotations.VisibleForTesting;
+import io.split.auth.V3AuthTokenFetcher;
 import io.split.client.interceptors.FlagSetsFilter;
 import io.split.client.lifecycle.SdkEventsNotifier;
 import io.split.engine.experiments.RuleBasedSegmentParser;
@@ -11,6 +12,7 @@ import io.split.engine.sse.EventSourceClient;
 import io.split.engine.sse.EventSourceClientImp;
 import io.split.engine.sse.PushStatusTracker;
 import io.split.engine.sse.PushStatusTrackerImp;
+import io.split.engine.sse.V3AuthApiClient;
 import io.split.engine.sse.client.SSEClient;
 import io.split.engine.sse.dtos.AuthenticationResponse;
 import io.split.engine.sse.dtos.SegmentQueueDto;
@@ -87,7 +89,7 @@ public class PushManagerImp implements PushManager {
                                        RuleBasedSegmentParser ruleBasedSegmentParser) {
         return build(synchronizer, streamingUrl, authUrl, splitAPI, statusMessages, telemetryRuntimeProducer, threadFactory,
                 splitParser, splitCacheProducer, flagSetsFilter, ruleBasedSegmentCache, ruleBasedSegmentParser,
-                SdkEventsNotifier.NOOP);
+                SdkEventsNotifier.NOOP, false);
     }
 
     public static PushManagerImp build(Synchronizer synchronizer,
@@ -103,14 +105,37 @@ public class PushManagerImp implements PushManager {
                                        RuleBasedSegmentCache ruleBasedSegmentCache,
                                        RuleBasedSegmentParser ruleBasedSegmentParser,
                                        SdkEventsNotifier notifier) {
+        return build(synchronizer, streamingUrl, authUrl, splitAPI, statusMessages, telemetryRuntimeProducer, threadFactory,
+                splitParser, splitCacheProducer, flagSetsFilter, ruleBasedSegmentCache, ruleBasedSegmentParser,
+                notifier, false);
+    }
+
+    /** Builds a push manager, opting into V3 auth when large segments are enabled. */
+    public static PushManagerImp build(Synchronizer synchronizer,
+                                       String streamingUrl,
+                                       String authUrl,
+                                       SplitAPI splitAPI,
+                                       LinkedBlockingQueue<PushManager.Status> statusMessages,
+                                       TelemetryRuntimeProducer telemetryRuntimeProducer,
+                                       ThreadFactory threadFactory,
+                                       SplitParser splitParser,
+                                       SplitCacheProducer splitCacheProducer,
+                                       FlagSetsFilter flagSetsFilter,
+                                       RuleBasedSegmentCache ruleBasedSegmentCache,
+                                       RuleBasedSegmentParser ruleBasedSegmentParser,
+                                       SdkEventsNotifier notifier,
+                                       boolean largeSegmentsEnabled) {
         FeatureFlagsWorker featureFlagsWorker = new FeatureFlagWorkerImp(synchronizer, splitParser, ruleBasedSegmentParser, splitCacheProducer,
                 ruleBasedSegmentCache, telemetryRuntimeProducer, flagSetsFilter, notifier);
         Worker<SegmentQueueDto> segmentWorker = new SegmentsWorkerImp(synchronizer);
         PushStatusTracker pushStatusTracker = new PushStatusTrackerImp(statusMessages, telemetryRuntimeProducer);
+        AuthApiClient authApiClient = largeSegmentsEnabled
+                ? new V3AuthApiClient(new V3AuthTokenFetcher(splitAPI.getHttpClient(), authUrl, telemetryRuntimeProducer))
+                : new AuthApiClientImp(authUrl, splitAPI.getHttpClient(), telemetryRuntimeProducer);
 
-        return new PushManagerImp(new AuthApiClientImp(authUrl, splitAPI.getHttpClient(), telemetryRuntimeProducer),
-                EventSourceClientImp.build(streamingUrl, featureFlagsWorker, segmentWorker, pushStatusTracker, splitAPI.getSseHttpClient(),
-                        telemetryRuntimeProducer, threadFactory, splitAPI.getRequestDecorator()),
+        return new PushManagerImp(authApiClient,
+                EventSourceClientImp.build(synchronizer, streamingUrl, featureFlagsWorker, segmentWorker, pushStatusTracker,
+                        splitAPI.getSseHttpClient(), telemetryRuntimeProducer, threadFactory, splitAPI.getRequestDecorator()),
                 featureFlagsWorker,
                 segmentWorker,
                 pushStatusTracker,

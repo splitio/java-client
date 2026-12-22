@@ -54,6 +54,7 @@ public final class LargeSegmentSynchronizer {
     private Set<String> _references = Collections.emptySet();
     private boolean _referencesInitialized;
     private ScheduledFuture<?> _pollingTask;
+    private ScheduledFuture<?> _fallbackSweepTask;
 
     /**
      * Creates a coordinator with independent definition-fetch and download/build budgets.
@@ -153,6 +154,57 @@ public final class LargeSegmentSynchronizer {
         }
     }
 
+    /** Schedules a referenced, newer definition update after a random delay in [0, intervalMs). */
+    public void onDefinitionUpdate(String name, long changeNumber, long intervalMs) {
+        if (_disabled || _shutdown.get()) {
+            return;
+        }
+        synchronized (_lifecycleLock) {
+            if (!_references.contains(name) || changeNumber <= _storage.changeNumber(name)) {
+                return;
+            }
+            long delayMs = intervalMs <= 0 ? 0 : Math.floorMod(_jitter.applyAsLong(intervalMs), intervalMs);
+            try {
+                _pollExecutor.schedule(() -> triggerPush(name, changeNumber), delayMs, TimeUnit.MILLISECONDS);
+            } catch (RuntimeException e) {
+                LOG.debug("Large segment push trigger could not be scheduled", e);
+            }
+        }
+    }
+
+    /** Coalesces malformed update notifications into one delayed sweep of all references. */
+    public void debouncedSweep() {
+        if (_disabled || _shutdown.get()) {
+            return;
+        }
+        synchronized (_lifecycleLock) {
+            if (_fallbackSweepTask != null && !_fallbackSweepTask.isDone()) {
+                return;
+            }
+            try {
+                _fallbackSweepTask = _pollExecutor.schedule(this::runDebouncedSweep, _pollingIntervalMs,
+                        TimeUnit.MILLISECONDS);
+            } catch (RuntimeException e) {
+                LOG.debug("Large segment fallback sweep could not be scheduled", e);
+            }
+        }
+    }
+
+    private void triggerPush(String name, long changeNumber) {
+        synchronized (_lifecycleLock) {
+            if (!_shutdown.get() && _references.contains(name) && changeNumber > _storage.changeNumber(name)) {
+                trigger(name, changeNumber, false);
+            }
+        }
+    }
+
+    private void runDebouncedSweep() {
+        synchronized (_lifecycleLock) {
+            _fallbackSweepTask = null;
+        }
+        sweep();
+    }
+
     /** Triggers a conditional synchronization of every currently referenced segment. */
     public void sweep() {
         if (_disabled || _shutdown.get()) {
@@ -225,6 +277,12 @@ public final class LargeSegmentSynchronizer {
             return;
         }
         stopPolling();
+        synchronized (_lifecycleLock) {
+            if (_fallbackSweepTask != null) {
+                _fallbackSweepTask.cancel(false);
+                _fallbackSweepTask = null;
+            }
+        }
         for (Slot slot : _slots.values()) {
             synchronized (slot._lock) {
                 slot._cancelled = true;

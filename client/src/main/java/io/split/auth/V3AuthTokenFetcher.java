@@ -18,6 +18,7 @@ import java.util.Objects;
 /** Internal v3 auth fetcher. Not for public use or extension. */
 public final class V3AuthTokenFetcher implements TokenSource.Fetcher {
     public static final String DEFAULT_V3_AUTH_ENDPOINT = "https://auth.split.io/api/v3/auth";
+    public static final String CAPABILITIES = "flags-ss,large-segments";
 
     private final SplitHttpClient _httpClient;
     private final URI _endpoint;
@@ -42,7 +43,7 @@ public final class V3AuthTokenFetcher implements TokenSource.Fetcher {
         long initTime = System.currentTimeMillis();
         final SplitHttpResponse response;
         try {
-            URI target = new URIBuilder(_endpoint).addParameter("capabilities", "sdk").build();
+            URI target = new URIBuilder(_endpoint).addParameter("capabilities", CAPABILITIES).build();
             response = _httpClient.get(target, new FetchOptions.Builder().cacheControlHeaders(false).build(), null);
         } catch (Exception e) {
             throw new AuthError("network", true, e);

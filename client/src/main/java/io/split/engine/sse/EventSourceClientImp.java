@@ -3,6 +3,7 @@ package io.split.engine.sse;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Strings;
 import io.split.client.RequestDecorator;
+import io.split.engine.common.Synchronizer;
 import io.split.engine.sse.client.RawEvent;
 import io.split.engine.sse.client.SSEClient;
 import io.split.engine.sse.dtos.SegmentQueueDto;
@@ -58,7 +59,8 @@ public class EventSourceClientImp implements EventSourceClient {
         _firstEvent = new AtomicBoolean();
     }
 
-    public static EventSourceClientImp build(String baseStreamingUrl,
+    public static EventSourceClientImp build(Synchronizer synchronizer,
+                                             String baseStreamingUrl,
                                              FeatureFlagsWorker featureFlagsWorker,
                                              Worker<SegmentQueueDto> segmentWorker,
                                              PushStatusTracker pushStatusTracker,
@@ -68,7 +70,7 @@ public class EventSourceClientImp implements EventSourceClient {
                                              RequestDecorator requestDecorator) {
         return new EventSourceClientImp(baseStreamingUrl,
                 new NotificationParserImp(),
-                NotificationProcessorImp.build(featureFlagsWorker, segmentWorker, pushStatusTracker),
+                NotificationProcessorImp.build(featureFlagsWorker, segmentWorker, pushStatusTracker, synchronizer),
                 pushStatusTracker,
                 sseHttpClient,
                 telemetryRuntimeProducer,

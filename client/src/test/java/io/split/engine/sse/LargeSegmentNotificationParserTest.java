@@ -1,0 +1,55 @@
+package io.split.engine.sse;
+
+import io.split.engine.sse.dtos.IncomingNotification;
+import io.split.engine.sse.dtos.LargeSegmentDefinitionUpdateNotification;
+import org.junit.Assert;
+import org.junit.Test;
+
+/** Tests for {@link NotificationParserImp} large-segment notifications. */
+public class LargeSegmentNotificationParserTest {
+    private final NotificationParserImp _parser = new NotificationParserImp();
+
+    /** Verifies V2 entries retain their name, change number, and interval. */
+    @Test
+    public void parsesV2Entries() throws Exception {
+        LargeSegmentDefinitionUpdateNotification notification = parse(
+                "{\"type\":\"LS_DEFINITION_UPDATE_V2\",\"cn\":10,\"ls\":["
+                        + "{\"n\":\"seg\",\"cn\":11,\"i\":50,\"t\":\"LS_NEW_DEFINITION\",\"v\":\"2.0\"}]}");
+        Assert.assertEquals(IncomingNotification.Type.LS_DEFINITION_UPDATE_V2, notification.getType());
+        Assert.assertEquals(1, notification.getEntries().size());
+        Assert.assertEquals("seg", notification.getEntries().get(0).getName());
+        Assert.assertEquals(Long.valueOf(11), notification.getEntries().get(0).getChangeNumber());
+        Assert.assertEquals(Long.valueOf(50), notification.getEntries().get(0).getIntervalMs());
+    }
+
+    /** Verifies a missing ls field produces the fallback notification. */
+    @Test
+    public void missingEntriesProduceFallbackNotification() throws Exception {
+        LargeSegmentDefinitionUpdateNotification notification = parse(
+                "{\"type\":\"LS_DEFINITION_UPDATE_V2\",\"cn\":10}");
+        Assert.assertNull(notification.getEntries());
+    }
+
+    /** Verifies malformed V2 JSON produces the fallback notification. */
+    @Test
+    public void malformedV2ProducesFallbackNotification() throws Exception {
+        LargeSegmentDefinitionUpdateNotification notification = parse(
+                "{\"type\":\"LS_DEFINITION_UPDATE_V2\",\"cn\":10,\"ls\":[{\"n\":");
+        Assert.assertEquals(IncomingNotification.Type.LS_DEFINITION_UPDATE_V2, notification.getType());
+        Assert.assertNull(notification.getEntries());
+    }
+
+    /** Verifies legacy V1 remains parseable but distinct from V2. */
+    @Test
+    public void parsesIgnoredLegacyV1() throws Exception {
+        LargeSegmentDefinitionUpdateNotification notification = parse(
+                "{\"type\":\"LS_DEFINITION_UPDATE\",\"cn\":10}");
+        Assert.assertEquals(IncomingNotification.Type.LS_DEFINITION_UPDATE, notification.getType());
+    }
+
+    private LargeSegmentDefinitionUpdateNotification parse(String data) throws Exception {
+        String escaped = data.replace("\\", "\\\\").replace("\"", "\\\"");
+        return (LargeSegmentDefinitionUpdateNotification) _parser.parseMessage(
+                "{\"id\":\"1\",\"channel\":\"org_env_ls\",\"data\":\"" + escaped + "\"}");
+    }
+}

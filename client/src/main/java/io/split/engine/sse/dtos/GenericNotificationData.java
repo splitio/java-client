@@ -2,6 +2,8 @@ package io.split.engine.sse.dtos;
 
 import com.google.gson.annotations.SerializedName;
 
+import java.util.List;
+
 public class GenericNotificationData {
     private final Long changeNumber;
     private final String defaultTreatment;
@@ -17,6 +19,8 @@ public class GenericNotificationData {
     private String featureFlagDefinition;
     @SerializedName("c")
     private Integer compressType;
+    @SerializedName("ls")
+    private List<LargeSegmentDefinitionUpdateNotification.Entry> largeSegments;
 
     private GenericNotificationData (Long changeNumber,
                                     String defaultTreatment,
@@ -28,7 +32,8 @@ public class GenericNotificationData {
                                     String channel,
                                     Long previousChangeNumber,
                                     String data,
-                                    Integer compressType) {
+                                    Integer compressType,
+                                    List<LargeSegmentDefinitionUpdateNotification.Entry> largeSegments) {
         this.changeNumber = changeNumber;
         this.defaultTreatment = defaultTreatment;
         this.splitName = splitName;
@@ -40,6 +45,7 @@ public class GenericNotificationData {
         this.previousChangeNumber = previousChangeNumber;
         this.featureFlagDefinition = data;
         this.compressType = compressType;
+        this.largeSegments = largeSegments;
     }
 
     public long getChangeNumber() {
@@ -83,6 +89,10 @@ public class GenericNotificationData {
         return compressType;
     }
 
+    public List<LargeSegmentDefinitionUpdateNotification.Entry> getLargeSegments() {
+        return largeSegments;
+    }
+
     public void setChannel(String channel) {
         this.channel = channel;
     }
@@ -103,6 +113,7 @@ public class GenericNotificationData {
         private Long previousChangeNumber;
         private String featureFlagDefinition;
         private Integer compressType;
+        private List<LargeSegmentDefinitionUpdateNotification.Entry> largeSegments;
 
         public Builder() {
         }
@@ -162,9 +173,14 @@ public class GenericNotificationData {
             return this;
         }
 
+        public Builder largeSegments(List<LargeSegmentDefinitionUpdateNotification.Entry> entries) {
+            this.largeSegments = entries;
+            return this;
+        }
+
         public GenericNotificationData build() {
             return new GenericNotificationData(changeNumber, defaultTreatment, featureFlagName, controlType, metrics,
-                    segmentName, type, channel, previousChangeNumber, featureFlagDefinition, compressType);
+                    segmentName, type, channel, previousChangeNumber, featureFlagDefinition, compressType, largeSegments);
         }
     }
 }

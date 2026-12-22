@@ -18,4 +18,10 @@ public interface Synchronizer {
 
     /** Triggers a conditional large-segment sweep without blocking SDK readiness. */
     default void sweepLargeSegments() { }
+
+    /** Schedules a referenced large-segment update after its notification interval. */
+    default void onLargeSegmentDefinitionUpdate(String name, long changeNumber, long intervalMs) { }
+
+    /** Coalesces malformed large-segment update notifications into one fallback sweep. */
+    default void onLargeSegmentDefinitionUpdateError() { }
 }

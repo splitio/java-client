@@ -21,7 +21,7 @@ import java.lang.reflect.Field;
 public class V3AuthTokenFetcherTest {
 
     @Test
-    public void customEndpointIsUsedVerbatimWithSdkCapabilityOnly() throws Exception {
+    public void customEndpointIsUsedVerbatimWithLargeSegmentCapabilities() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
             server.start();
             server.enqueue(new MockResponse().setResponseCode(200).setBody(
@@ -38,7 +38,7 @@ public class V3AuthTokenFetcherTest {
                 Assert.assertFalse(((JsonObject) response.response()).getAsJsonObject("config")
                         .getAsJsonObject("streaming").get("enabled").getAsBoolean());
                 RecordedRequest request = server.takeRequest();
-                Assert.assertEquals("/custom/v3/auth?existing=yes&capabilities=sdk", request.getPath());
+                Assert.assertEquals("/custom/v3/auth?existing=yes&capabilities=flags-ss%2Clarge-segments", request.getPath());
                 Assert.assertFalse(request.getPath().contains("s=1.3"));
                 Mockito.verify(telemetry).recordSuccessfulSync(
                         Mockito.eq(LastSynchronizationRecordsEnum.TOKEN), Mockito.anyLong());

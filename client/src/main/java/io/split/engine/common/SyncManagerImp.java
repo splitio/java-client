@@ -203,7 +203,8 @@ public class SyncManagerImp implements SyncManager {
                                                         flagSetsFilter,
                                                         ruleBasedSegmentCache,
                                                         ruleBasedSegmentParser,
-                                                        notifier);
+                                                        notifier,
+                                                        largeSegmentSynchronizer != null);
 
         return new SyncManagerImp(splitTasks,
                                   config.streamingEnabled(),

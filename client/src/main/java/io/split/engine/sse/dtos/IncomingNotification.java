@@ -8,6 +8,8 @@ public abstract class IncomingNotification {
         RB_SEGMENT_UPDATE,
         SPLIT_KILL,
         SEGMENT_UPDATE,
+        LS_DEFINITION_UPDATE_V2,
+        LS_DEFINITION_UPDATE,
         CONTROL,
         OCCUPANCY
     }

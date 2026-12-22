@@ -9,6 +9,7 @@ import io.split.engine.sse.dtos.ErrorNotification;
 import io.split.engine.sse.dtos.CommonChangeNotification;
 import io.split.engine.sse.dtos.GenericNotificationData;
 import io.split.engine.sse.dtos.IncomingNotification;
+import io.split.engine.sse.dtos.LargeSegmentDefinitionUpdateNotification;
 import io.split.engine.sse.dtos.OccupancyNotification;
 import io.split.engine.sse.dtos.RawMessageNotification;
 import io.split.engine.sse.dtos.SegmentChangeNotification;
@@ -29,6 +30,9 @@ public class NotificationParserImp implements NotificationParser {
             }
             return parseNotification(genericNotificationData);
         } catch (Exception ex) {
+            if (payload.contains(IncomingNotification.Type.LS_DEFINITION_UPDATE_V2.name())) {
+                return LargeSegmentDefinitionUpdateNotification.invalid();
+            }
             throw new EventParsingException("Error parsing event.", ex, payload);
         }
     }
@@ -56,6 +60,9 @@ public class NotificationParserImp implements NotificationParser {
                 return new SplitKillNotification(genericNotificationData);
             case SEGMENT_UPDATE:
                 return new SegmentChangeNotification(genericNotificationData);
+            case LS_DEFINITION_UPDATE_V2:
+            case LS_DEFINITION_UPDATE:
+                return new LargeSegmentDefinitionUpdateNotification(genericNotificationData);
             default:
                 throw new Exception("Wrong Notification type.");
         }

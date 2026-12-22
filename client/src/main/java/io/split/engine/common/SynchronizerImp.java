@@ -176,6 +176,20 @@ public class SynchronizerImp implements Synchronizer {
     }
 
     @Override
+    public void onLargeSegmentDefinitionUpdate(String name, long changeNumber, long intervalMs) {
+        if (_largeSegmentSynchronizer != null) {
+            _largeSegmentSynchronizer.onDefinitionUpdate(name, changeNumber, intervalMs);
+        }
+    }
+
+    @Override
+    public void onLargeSegmentDefinitionUpdateError() {
+        if (_largeSegmentSynchronizer != null) {
+            _largeSegmentSynchronizer.debouncedSweep();
+        }
+    }
+
+    @Override
     public void startPeriodicFetching() {
         _log.debug("Starting Periodic Fetching ...");
         _splitSynchronizationTask.start();

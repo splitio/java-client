@@ -1051,6 +1051,70 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers definitionUpdateFiltersUnreferencedAndStaleEntries. */
+    @Test
+    public void definitionUpdateFiltersUnreferencedAndStaleEntries() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    return new MockResponse().setResponseCode(304);
+                }
+            });
+            fixture.synchronizer.onDefinitionUpdate("unreferenced", 1, 0);
+            Assert.assertEquals(0, fixture.server.getRequestCount());
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.server.getRequestCount() == 1);
+            fixture.synchronizer.onDefinitionUpdate("seg", -1, 0);
+            Thread.sleep(50);
+            Assert.assertEquals(1, fixture.server.getRequestCount());
+            fixture.synchronizer.onDefinitionUpdate("seg", 0, 0);
+            await(() -> fixture.server.getRequestCount() == 2);
+        }
+    }
+
+    /** Covers definitionUpdateUsesHalfOpenRandomDelay. */
+    @Test
+    public void definitionUpdateUsesHalfOpenRandomDelay() throws Exception {
+        try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(1), upperBound -> upperBound - 1)) {
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    return new MockResponse().setResponseCode(304);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.server.getRequestCount() == 1);
+            long started = System.nanoTime();
+            fixture.synchronizer.onDefinitionUpdate("seg", 1, 100);
+            Thread.sleep(20);
+            Assert.assertEquals(1, fixture.server.getRequestCount());
+            await(() -> fixture.server.getRequestCount() == 2);
+            Assert.assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) >= 80);
+        }
+    }
+
+    /** Covers debouncedSweepRunsOnce. */
+    @Test
+    public void debouncedSweepRunsOnce() throws Exception {
+        try (Fixture fixture = new Fixture(50)) {
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    return new MockResponse().setResponseCode(304);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.server.getRequestCount() == 1);
+            fixture.synchronizer.debouncedSweep();
+            fixture.synchronizer.debouncedSweep();
+            fixture.synchronizer.debouncedSweep();
+            await(() -> fixture.server.getRequestCount() == 2);
+            Thread.sleep(150);
+            Assert.assertEquals(2, fixture.server.getRequestCount());
+        }
+    }
+
     private static void assertInertCoordinator(Supplier<LargeSegmentSynchronizer> constructor) {
         LargeSegmentSynchronizer coordinator = constructor.get();
         coordinator.onDefinitionsChanged(Collections.singleton("seg"));
