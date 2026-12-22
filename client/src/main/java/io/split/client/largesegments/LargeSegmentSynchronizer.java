@@ -582,9 +582,9 @@ public final class LargeSegmentSynchronizer {
             long delayMs;
             if (outcome._kind == OutcomeKind.RFD_NOT_FOUND) {
                 if (_notFoundLogged.add(slot._name)) {
-                    LOG.warn("Large segment {} definition was not found; retrying at the polling cadence", slot._name);
+                    LOG.warn("Large segment {} definition was not found; retrying with backoff", slot._name);
                 }
-                delayMs = _pollingIntervalMs;
+                delayMs = _jitter.applyAsLong(slot._backoff.interval());
             } else {
                 long backoffDelay = _jitter.applyAsLong(slot._backoff.interval());
                 delayMs = outcome._retryAfterMs == null

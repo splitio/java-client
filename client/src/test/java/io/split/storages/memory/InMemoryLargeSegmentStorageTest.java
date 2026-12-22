@@ -313,6 +313,7 @@ public class InMemoryLargeSegmentStorageTest {
         Assert.assertEquals(1, unread._closeCalls);
     }
 
+    /** Covers capacityLogDiagnosticsAreBounded. */
     @Test
     public void capacityLogDiagnosticsAreBounded() {
         Logger logger = Logger.getLogger(InMemoryLargeSegmentStorage.class);
