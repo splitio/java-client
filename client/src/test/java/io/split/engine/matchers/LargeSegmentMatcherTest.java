@@ -70,6 +70,7 @@ public class LargeSegmentMatcherTest {
         assertUnavailableWithState(LargeSegmentConsumerStorage.State.CAPACITY_EXCEEDED, Labels.LS_CAPACITY_EXCEEDED);
     }
 
+    /** Verifies corrupt evaluation triggers the resync callback. */
     @Test
     public void corruptStateTriggersFullResyncCallback() {
         LargeSegmentConsumerStorage storage = Mockito.mock(LargeSegmentConsumerStorage.class);
@@ -84,6 +85,7 @@ public class LargeSegmentMatcherTest {
         Assert.assertEquals(SEGMENT, triggered[0]);
     }
 
+    /** Verifies handler failures preserve the corrupt label. */
     @Test
     public void corruptHandlerFailureStillReturnsCorruptLabel() {
         LargeSegmentConsumerStorage storage = Mockito.mock(LargeSegmentConsumerStorage.class);
@@ -98,6 +100,7 @@ public class LargeSegmentMatcherTest {
         assertUnavailable(new LargeSegmentMatcher(SEGMENT), context, Labels.LS_CORRUPT);
     }
 
+    /** Verifies corruption-handler warnings are deduplicated. */
     @Test
     public void corruptHandlerFailureWarningIsDeduplicated() {
         String segment = "flood-segment";
@@ -123,6 +126,7 @@ public class LargeSegmentMatcherTest {
         Assert.assertEquals(1, count(output.toString(), "corruption handler failed"));
     }
 
+    /** Verifies the warning cache remains bounded. */
     @Test
     public void warningCacheIsBounded() throws Exception {
         Cache<String, Boolean> warned = LargeSegmentMatcher.WARNED;

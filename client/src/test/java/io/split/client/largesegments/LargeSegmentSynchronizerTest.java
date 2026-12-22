@@ -41,6 +41,7 @@ import java.util.function.Supplier;
 public class LargeSegmentSynchronizerTest {
     private static final long TIMEOUT_MS = 5000;
 
+    /** Covers coalescesTenTriggersIntoOneRfdAndOneCommit. */
     @Test
     public void coalescesTenTriggersIntoOneRfdAndOneCommit() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
@@ -60,6 +61,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers deltaFailureFallsBackToSnapshotAndBrokenChainIsSkipped. */
     @Test
     public void deltaFailureFallsBackToSnapshotAndBrokenChainIsSkipped() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
@@ -93,6 +95,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers emptyDefinitionCommitsEmptyState. */
     @Test
     public void emptyDefinitionCommitsEmptyState() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
@@ -104,6 +107,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers notModifiedCompletesWhileAnotherSegmentDownloads. */
     @Test
     public void notModifiedCompletesWhileAnotherSegmentDownloads() throws Exception {
         InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(1));
@@ -137,6 +141,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers referencesAddAndRemoveAndFirstEmptyDiffDoesNotEvict. */
     @Test
     public void referencesAddAndRemoveAndFirstEmptyDiffDoesNotEvict() throws Exception {
         try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(2))) {
@@ -160,6 +165,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers pollingStartsImmediatelyStopsAndTokenRefreshSweeps. */
     @Test
     public void pollingStartsImmediatelyStopsAndTokenRefreshSweeps() throws Exception {
         try (Fixture fixture = new Fixture(60)) {
@@ -184,6 +190,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers tokenRefreshSweepsWhilePolling. */
     @Test
     public void tokenRefreshSweepsWhilePolling() throws Exception {
         InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(1));
@@ -204,6 +211,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers rfdNotFoundRetriesAtPollingCadenceWithoutStateChange. */
     @Test
     public void rfdNotFoundRetriesAtPollingCadenceWithoutStateChange() throws Exception {
         try (Fixture fixture = new Fixture(50)) {
@@ -224,6 +232,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers retryableFailureBackoffRecovers. */
     @Test
     public void retryableFailureBackoffRecovers() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
@@ -251,6 +260,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers delayedPollDoesNotRestoreRemovedReference. */
     @Test
     public void delayedPollDoesNotRestoreRemovedReference() throws Exception {
         try (Fixture fixture = new Fixture(1000)) {
@@ -278,6 +288,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers cancelledQueuedRfdDoesNotIssueRequest. */
     @Test
     public void cancelledQueuedRfdDoesNotIssueRequest() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
@@ -305,6 +316,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers shutdownDuringDownloadDoesNotThrowOrScheduleMoreWork. */
     @Test
     public void shutdownDuringDownloadDoesNotThrowOrScheduleMoreWork() throws Exception {
         Fixture fixture = new Fixture(10000);
@@ -334,6 +346,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers retryAfterIsHonoredBeforeRecovery. */
     @Test
     public void retryAfterIsHonoredBeforeRecovery() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
@@ -356,6 +369,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers retryAfterDelayIsBounded. */
     @Test
     public void retryAfterDelayIsBounded() {
         Assert.assertEquals(1000, LargeSegmentSynchronizer.boundedRetryDelay(0, 500));
@@ -364,6 +378,7 @@ public class LargeSegmentSynchronizerTest {
         Assert.assertEquals(300000, LargeSegmentSynchronizer.boundedRetryDelay(Long.MAX_VALUE, 500));
     }
 
+    /** Covers zeroRetryAfterStillWaitsForMinimumBackoff. */
     @Test
     public void zeroRetryAfterStillWaitsForMinimumBackoff() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
@@ -386,6 +401,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers contentNotFoundRefetchesDefinitionOnce. */
     @Test
     public void contentNotFoundRefetchesDefinitionOnce() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
@@ -399,6 +415,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers rejectedRfdSubmissionFinishesSlot. */
     @Test
     public void rejectedRfdSubmissionFinishesSlot() throws Exception {
         InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(1));
@@ -423,6 +440,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers errorDuringSyncReleasesSlotAndRetries. */
     @Test
     public void errorDuringSyncReleasesSlotAndRetries() throws Exception {
         InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(1));
@@ -438,6 +456,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers staleSnapshotApplyForcesFullResync. */
     @Test
     public void staleSnapshotApplyForcesFullResync() throws Exception {
         InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(1));
@@ -454,6 +473,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers invalidSnapshotApplyForcesFullResync. */
     @Test
     public void invalidSnapshotApplyForcesFullResync() throws Exception {
         InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(1));
@@ -470,6 +490,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers capacityExceededApplyIsTerminal. */
     @Test
     public void capacityExceededApplyIsTerminal() throws Exception {
         InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(1));
@@ -485,6 +506,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers forbiddenDefinitionRetries. */
     @Test
     public void forbiddenDefinitionRetries() throws Exception {
         Logger logger = Logger.getLogger(LargeSegmentSynchronizer.class);
@@ -504,6 +526,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers forbiddenContentRetriesWithFullSnapshot. */
     @Test
     public void forbiddenContentRetriesWithFullSnapshot() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
@@ -517,6 +540,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers terminalContentHttpFailureDoesNotRetry. */
     @Test
     public void terminalContentHttpFailureDoesNotRetry() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
@@ -531,6 +555,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers retryableContentHttpFailureRecovers. */
     @Test
     public void retryableContentHttpFailureRecovers() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
@@ -544,6 +569,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers terminalDeltaHttpFailureFallsBackToSnapshot. */
     @Test
     public void terminalDeltaHttpFailureFallsBackToSnapshot() throws Exception {
         try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(2))) {
@@ -562,6 +588,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers validDeltaChainCommitsWithoutSnapshotFallback. */
     @Test
     public void validDeltaChainCommitsWithoutSnapshotFallback() throws Exception {
         try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(2))) {
@@ -578,6 +605,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers failedSecondDeltaHopFallsBackAndReleasesPermit. */
     @Test
     public void failedSecondDeltaHopFallsBackAndReleasesPermit() throws Exception {
         try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(2))) {
@@ -596,6 +624,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers corruptDuringRunningSweepUpgradesPendingSyncWithoutRemarking. */
     @Test
     public void corruptDuringRunningSweepUpgradesPendingSyncWithoutRemarking() throws Exception {
         InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(1));
@@ -617,6 +646,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers removedSegmentCorruptionCallbackDoesNotResurrectIt. */
     @Test
     public void removedSegmentCorruptionCallbackDoesNotResurrectIt() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
@@ -628,6 +658,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers replacementAtMemoryLimitEvictsBeforeAdding. */
     @Test
     public void replacementAtMemoryLimitEvictsBeforeAdding() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
@@ -644,6 +675,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers rfdProgressContinuesWithQueuedDownloadsBeyondWorkerCount. */
     @Test
     public void rfdProgressContinuesWithQueuedDownloadsBeyondWorkerCount() throws Exception {
         InMemoryLargeSegmentStorage spy = Mockito.spy(new InMemoryLargeSegmentStorage(3));
@@ -679,6 +711,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers shutdownMakesPublicTriggersNoops. */
     @Test
     public void shutdownMakesPublicTriggersNoops() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
@@ -695,6 +728,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers contentCapacityExceededIsTerminal. */
     @Test
     public void contentCapacityExceededIsTerminal() throws Exception {
         Logger logger = Logger.getLogger(LargeSegmentSynchronizer.class);
@@ -718,6 +752,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers consecutiveRetriesPauseUntilExternalTrigger. */
     @Test
     public void consecutiveRetriesPauseUntilExternalTrigger() throws Exception {
         try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(1), upperBound -> 1)) {
@@ -737,6 +772,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers nullReferencesAreIgnoredWithoutEvicting. */
     @Test
     public void nullReferencesAreIgnoredWithoutEvicting() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
@@ -748,6 +784,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers nullSegmentNamesAreFilteredWithoutBlockingValidReferences. */
     @Test
     public void nullSegmentNamesAreFilteredWithoutBlockingValidReferences() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
@@ -757,6 +794,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers notFoundReferenceCanBeRemovedAndAddedAgain. */
     @Test
     public void notFoundReferenceCanBeRemovedAndAddedAgain() throws Exception {
         try (Fixture fixture = new Fixture(50)) {
@@ -771,6 +809,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers invalidLimitsClampAndDefaultThreadsAreNamedDaemons. */
     @Test
     public void invalidLimitsClampAndDefaultThreadsAreNamedDaemons() throws Exception {
         Thread thread = LargeSegmentSynchronizer.defaultThreadFactory().newThread(() -> { });
@@ -789,6 +828,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers missingConstructorDependenciesCreateInertCoordinator. */
     @Test
     public void missingConstructorDependenciesCreateInertCoordinator() throws Exception {
         try (Fixture fixture = new Fixture(10000)) {
@@ -810,6 +850,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers terminalFailureLogsOmitExceptionCauses. */
     @Test
     public void terminalFailureLogsOmitExceptionCauses() throws Exception {
         Logger logger = Logger.getLogger(LargeSegmentSynchronizer.class);
@@ -836,6 +877,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers capacityAdmissionFailureDoesNotDownloadOrRetryImmediately. */
     @Test
     public void capacityAdmissionFailureDoesNotDownloadOrRetryImmediately() throws Exception {
         Logger logger = Logger.getLogger(InMemoryLargeSegmentStorage.class);

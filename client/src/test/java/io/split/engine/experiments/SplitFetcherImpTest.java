@@ -220,6 +220,7 @@ public class SplitFetcherImpTest {
         Assert.assertEquals(1, fetchResult.getSegments().size());
     }
 
+    /** Verifies successful refresh notification and listener-failure containment. */
     @Test
     public void pollingRunNotifiesAfterSuccessAndContainsListenerFailures() throws Exception {
         SplitChangeFetcher changeFetcher = Mockito.mock(SplitChangeFetcher.class);
