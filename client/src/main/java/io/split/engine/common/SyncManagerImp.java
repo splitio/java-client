@@ -139,6 +139,7 @@ public class SyncManagerImp implements SyncManager {
                 flagSetsFilter, ruleBasedSegmentCache, notifier, null);
     }
 
+    /** Builds a sync manager with optional large-segment lifecycle coordination. */
     public static SyncManagerImp build(SplitTasks splitTasks,
                                        SplitFetcher splitFetcher,
                                        SplitCacheProducer splitCacheProducer,

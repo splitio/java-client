@@ -8,6 +8,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -104,6 +105,9 @@ public final class LargeSegmentSynchronizer {
             return;
         }
         Set<String> references = new HashSet<>(referencedNames);
+        if (references.remove(null)) {
+            LOG.warn("Ignoring a null large-segment name");
+        }
         Set<String> added;
         Set<String> removed;
         synchronized (_lifecycleLock) {
@@ -461,6 +465,12 @@ public final class LargeSegmentSynchronizer {
                     ? Outcome.retryFull(retryAfter(((LargeSegmentContentResult.RetryableError) result).retryAfter()))
                     : Outcome.retry(retryAfter(((LargeSegmentContentResult.RetryableError) result).retryAfter()));
         }
+        if (result instanceof LargeSegmentContentResult.Failure
+                && ((LargeSegmentContentResult.Failure) result).statusCode() != null) {
+            LOG.error("Large segment content fetch failed terminally with HTTP {}",
+                    ((LargeSegmentContentResult.Failure) result).statusCode());
+            return Outcome.success();
+        }
         return forceFullOnRetry ? Outcome.retryFull(null) : Outcome.retry(null);
     }
 
@@ -533,6 +543,7 @@ public final class LargeSegmentSynchronizer {
     }
 
     private void cancelAndRemove(String name) {
+        _notFoundLogged.remove(name);
         Slot slot = _slots.get(name);
         if (slot == null) {
             _storage.remove(name);
@@ -554,8 +565,8 @@ public final class LargeSegmentSynchronizer {
 
     private static void closeHops(String name, List<LargeSegmentProducerStorage.DeltaHop> hops) {
         for (LargeSegmentProducerStorage.DeltaHop hop : hops) {
-            try {
-                hop.stream().close();
+            try (InputStream stream = hop.stream()) {
+                // Closing each unhanded stream is required before snapshot fallback.
             } catch (IOException e) {
                 LOG.warn("Error closing large segment {} delta stream {} -> {}", name, hop.sc(), hop.tc(), e);
             }

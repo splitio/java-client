@@ -72,6 +72,7 @@ public class SplitFetcherImp implements SplitFetcher {
                 ruleBasedSegmentCacheProducer, notifier, null);
     }
 
+    /** Creates a fetcher whose successful scheduled runs notify the supplied definition listener. */
     public SplitFetcherImp(SplitChangeFetcher splitChangeFetcher, SplitParser parser, SplitCacheProducer splitCacheProducer,
                            TelemetryRuntimeProducer telemetryRuntimeProducer, FlagSetsFilter flagSetsFilter,
                            RuleBasedSegmentParser parserRBS, RuleBasedSegmentCacheProducer ruleBasedSegmentCacheProducer,

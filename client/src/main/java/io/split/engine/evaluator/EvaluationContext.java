@@ -26,6 +26,7 @@ public class EvaluationContext {
         this(evaluator, segmentCacheConsumer, ruleBasedSegmentCacheConsumer, largeSegmentStorage, null);
     }
 
+    /** Creates an evaluation context with an optional corrupt-segment recovery callback. */
     public EvaluationContext(Evaluator evaluator, SegmentCacheConsumer segmentCacheConsumer,
                              RuleBasedSegmentCacheConsumer ruleBasedSegmentCacheConsumer,
                              LargeSegmentConsumerStorage largeSegmentStorage,
@@ -53,6 +54,7 @@ public class EvaluationContext {
         return _largeSegmentStorage;
     }
 
+    /** Returns the callback used to request a full resync after corrupt evaluation, if configured. */
     public Consumer<String> getLargeSegmentCorruptionHandler() {
         return _largeSegmentCorruptionHandler;
     }

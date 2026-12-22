@@ -48,6 +48,7 @@ public class EvaluatorImp implements Evaluator {
                 largeSegmentStorage, null);
     }
 
+    /** Creates an evaluator with large-segment storage and corrupt-segment recovery support. */
     public EvaluatorImp(SplitCacheConsumer splitCacheConsumer, SegmentCacheConsumer segmentCache,
                         RuleBasedSegmentCacheConsumer ruleBasedSegmentCacheConsumer,
                         FallbackTreatmentCalculator fallbackTreatmentCalculator,
