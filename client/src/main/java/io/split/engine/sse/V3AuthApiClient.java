@@ -6,6 +6,7 @@ import io.split.auth.Grant;
 import io.split.auth.TokenSource;
 import io.split.engine.sse.dtos.AuthenticationResponse;
 import io.split.engine.sse.dtos.RawAuthResponse;
+import io.split.telemetry.storage.TelemetryRuntimeProducer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -16,18 +17,31 @@ public final class V3AuthApiClient implements AuthApiClient {
 
     private final TokenSource.Fetcher _fetcher;
     private final TokenSource _tokenSource;
+    private final TelemetryRuntimeProducer _telemetryRuntimeProducer;
     private Grant _lastGrant;
 
     /** Creates an adapter, retaining retry behavior even for a missing fetcher. */
     public V3AuthApiClient(TokenSource.Fetcher fetcher) {
+        this(fetcher, null);
+    }
+
+    /** Creates an adapter with streaming telemetry. */
+    public V3AuthApiClient(TokenSource.Fetcher fetcher, TelemetryRuntimeProducer telemetryRuntimeProducer) {
         _fetcher = fetcher;
         _tokenSource = null;
+        _telemetryRuntimeProducer = telemetryRuntimeProducer;
     }
 
     /** Creates an adapter backed by the factory-owned token source. */
     public V3AuthApiClient(TokenSource tokenSource) {
+        this(tokenSource, null);
+    }
+
+    /** Creates an adapter backed by the factory-owned token source, with streaming telemetry. */
+    public V3AuthApiClient(TokenSource tokenSource, TelemetryRuntimeProducer telemetryRuntimeProducer) {
         _fetcher = null;
         _tokenSource = tokenSource;
+        _telemetryRuntimeProducer = telemetryRuntimeProducer;
     }
 
     /** Authenticates streaming, preserving retry behavior for network and malformed-response failures. */
@@ -43,14 +57,18 @@ public final class V3AuthApiClient implements AuthApiClient {
                 LOG.warn("V3 streaming auth response contained no token; retrying");
                 return new AuthenticationResponse(false, true);
             }
-            RawAuthResponse raw = new RawAuthResponse(true, response.jwt());
+            RawAuthResponse raw = new RawAuthResponse(true, response.jwt(), true);
             String channels = raw.getChannels();
             JsonObject body = response.response() instanceof JsonObject ? (JsonObject) response.response() : null;
             boolean pushEnabled = streamingEnabled(body) && !channels.isEmpty();
+            if (_telemetryRuntimeProducer != null) {
+                _telemetryRuntimeProducer.recordTokenRefreshes();
+            }
             return new AuthenticationResponse(pushEnabled, response.jwt(), channels, raw.getExpiration(), false);
         } catch (AuthError e) {
             boolean retryable = e.retryable() || _tokenSource != null
                     && ("invalid_token".equals(e.reason()) || "invalid_response".equals(e.reason()));
+            LOG.warn("V3 streaming auth failed: reason={}, retryable={}", e.reason(), retryable);
             return new AuthenticationResponse(false, retryable);
         } catch (RuntimeException e) {
             LOG.warn("V3 streaming auth response could not be parsed; retrying: {}", e.getClass().getSimpleName());

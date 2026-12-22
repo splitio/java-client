@@ -9,6 +9,10 @@ import io.split.client.utils.Json;
 import io.split.client.utils.SDKMetadata;
 import io.split.service.SplitHttpClientImpl;
 import io.split.engine.sse.dtos.AuthenticationResponse;
+import io.split.telemetry.storage.TelemetryRuntimeProducer;
+import org.apache.log4j.Logger;
+import org.apache.log4j.SimpleLayout;
+import org.apache.log4j.WriterAppender;
 import org.junit.Assert;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -16,6 +20,7 @@ import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.junit.Test;
 import org.mockito.Mockito;
 
+import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
@@ -27,12 +32,24 @@ public class V3AuthApiClientTest {
         TokenSource.Fetcher fetcher = Mockito.mock(TokenSource.Fetcher.class);
         JsonObject body = Json.fromJson("{\"config\":{\"streaming\":{\"enabled\":true}}}", JsonObject.class);
         Mockito.when(fetcher.fetch()).thenReturn(new TokenSource.TokenResponse(jwt(), body));
-        AuthenticationResponse response = new V3AuthApiClient(fetcher).Authenticate();
+        TelemetryRuntimeProducer telemetry = Mockito.mock(TelemetryRuntimeProducer.class);
+        AuthenticationResponse response = new V3AuthApiClient(fetcher, telemetry).Authenticate();
+        Mockito.verify(telemetry, Mockito.times(1)).recordTokenRefreshes();
         Assert.assertTrue(response.isPushEnabled());
         Assert.assertTrue(response.getChannels().contains("org_env_ls"));
         Assert.assertTrue(response.getChannels().contains("[?occupancy=metrics.publishers]control_pri"));
         Assert.assertEquals(2000, response.getExpiration());
         Assert.assertFalse(response.isRetry());
+    }
+
+    /** Verifies valid JWTs using URL-only Base64 alphabet characters are accepted. */
+    @Test
+    public void urlSafeTokensAreAccepted() throws Exception {
+        TokenSource.Fetcher fetcher = Mockito.mock(TokenSource.Fetcher.class);
+        Mockito.when(fetcher.fetch()).thenReturn(new TokenSource.TokenResponse(urlSafeJwt(), null));
+        AuthenticationResponse response = new V3AuthApiClient(fetcher).Authenticate();
+        Assert.assertTrue(response.isPushEnabled());
+        Assert.assertTrue(response.getChannels().contains("org_env_ls"));
     }
 
     /** Verifies streaming configuration can disable push without discarding polling. */
@@ -49,11 +66,22 @@ public class V3AuthApiClientTest {
     /** Verifies auth failures preserve retryability. */
     @Test
     public void authFailurePreservesRetryability() throws Exception {
-        TokenSource.Fetcher fetcher = Mockito.mock(TokenSource.Fetcher.class);
-        Mockito.when(fetcher.fetch()).thenThrow(new AuthError("http_503", true));
-        AuthenticationResponse response = new V3AuthApiClient(fetcher).Authenticate();
-        Assert.assertFalse(response.isPushEnabled());
-        Assert.assertTrue(response.isRetry());
+        StringWriter output = new StringWriter();
+        Logger logger = Logger.getLogger(V3AuthApiClient.class);
+        WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        logger.addAppender(appender);
+        try {
+            TokenSource.Fetcher fetcher = Mockito.mock(TokenSource.Fetcher.class);
+            Mockito.when(fetcher.fetch()).thenThrow(new AuthError("http_429", true));
+            AuthenticationResponse response = new V3AuthApiClient(fetcher).Authenticate();
+            Assert.assertFalse(response.isPushEnabled());
+            Assert.assertTrue(response.isRetry());
+            Assert.assertTrue(output.toString()
+                    .contains("V3 streaming auth failed: reason=http_429, retryable=true"));
+        } finally {
+            logger.removeAppender(appender);
+            appender.close();
+        }
     }
 
     /** Verifies malformed token content is retryable instead of permanently disabling streaming. */
@@ -142,6 +170,21 @@ public class V3AuthApiClientTest {
                 server.shutdown();
             }
         }
+    }
+
+    private static String urlSafeJwt() {
+        for (int suffix = 0; suffix < 1000; suffix++) {
+            String payload = "{\"x-ably-capability\":\"{\\\"org_env_ls\\\":[\\\"subscribe\\\"],"
+                    + "\\\"control_pri\\\":[\\\"subscribe\\\"]}\",\"exp\":3600,\"iat\":1000,\"pad\":\""
+                    + suffix + "\uFFFD\"}";
+            String encoded = Base64.getUrlEncoder().withoutPadding()
+                    .encodeToString(payload.getBytes(StandardCharsets.UTF_8));
+            if (encoded.contains("-") || encoded.contains("_")) {
+                return Base64.getUrlEncoder().withoutPadding().encodeToString("header".getBytes(StandardCharsets.UTF_8))
+                        + "." + encoded + ".signature";
+            }
+        }
+        throw new AssertionError("Could not generate a Base64URL-only payload");
     }
 
     private static String jwt() {

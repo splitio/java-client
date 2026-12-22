@@ -19,11 +19,16 @@ public class RawAuthResponse {
     private final Jwt jwt;
 
     public RawAuthResponse(boolean pushEnabled, String token) {
+        this(pushEnabled, token, false);
+    }
+
+    /** Creates an auth response, optionally decoding its JWT with the Base64URL alphabet. */
+    public RawAuthResponse(boolean pushEnabled, String token, boolean base64Url) {
         this.pushEnabled = pushEnabled;
         this.token = token;
 
         if (token != null && !token.isEmpty()) {
-            String tokenDecoded = decodeJwt();
+            String tokenDecoded = decodeJwt(base64Url);
             this.jwt = Json.fromJson(tokenDecoded, Jwt.class);
         } else {
             this.jwt = null;
@@ -47,10 +52,12 @@ public class RawAuthResponse {
         return jwt.getExpiration() - jwt.getIssueAt() - PUSH_SECONDS_BEFORE_EXPIRATION;
     }
 
-    private String decodeJwt() {
+    private String decodeJwt(boolean base64Url) {
         String[] splitToken  = this.token.split("\\.");
         String encodedString = splitToken[1];
-        byte[] decodedBytes = Base64.getDecoder().decode(encodedString);
+        byte[] decodedBytes = base64Url
+                ? Base64.getUrlDecoder().decode(encodedString)
+                : Base64.getDecoder().decode(encodedString);
 
         return new String(decodedBytes);
     }

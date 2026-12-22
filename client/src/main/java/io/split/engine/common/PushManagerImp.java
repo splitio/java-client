@@ -153,10 +153,11 @@ public class PushManagerImp implements PushManager {
         PushStatusTracker pushStatusTracker = new PushStatusTrackerImp(statusMessages, telemetryRuntimeProducer);
         AuthApiClient authApiClient;
         if (largeSegmentTokenSource != null) {
-            authApiClient = new V3AuthApiClient(largeSegmentTokenSource);
+            authApiClient = new V3AuthApiClient(largeSegmentTokenSource, telemetryRuntimeProducer);
         } else if (largeSegmentsEnabled) {
             authApiClient = new V3AuthApiClient(
-                    new V3AuthTokenFetcher(splitAPI.getHttpClient(), authUrl, telemetryRuntimeProducer));
+                    new V3AuthTokenFetcher(splitAPI.getHttpClient(), authUrl, telemetryRuntimeProducer),
+                    telemetryRuntimeProducer);
         } else {
             authApiClient = new AuthApiClientImp(authUrl, splitAPI.getHttpClient(), telemetryRuntimeProducer);
         }
