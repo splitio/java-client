@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongUnaryOperator;
 
+/** Tests for {@link LargeSegmentSynchronizer}. */
 public class LargeSegmentSynchronizerTest {
     private static final long TIMEOUT_MS = 5000;
 
