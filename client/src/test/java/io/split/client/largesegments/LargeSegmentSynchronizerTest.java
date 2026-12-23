@@ -33,6 +33,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -1212,6 +1213,54 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers stalePushCallbackDoesNotOrphanReplacement. */
+    @Test
+    public void stalePushCallbackDoesNotOrphanReplacement() throws Exception {
+        CountDownLatch oldCallbackStarted = new CountDownLatch(1);
+        CountDownLatch releaseOldCallback = new CountDownLatch(1);
+        AtomicBoolean armOldCallback = new AtomicBoolean();
+        Runnable beforeSlotLock = () -> {
+            if (!armOldCallback.get()) {
+                return;
+            }
+            oldCallbackStarted.countDown();
+            try {
+                Assert.assertTrue(releaseOldCallback.await(2, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+        };
+        try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(1),
+                upperBound -> upperBound - 1, null, beforeSlotLock)) {
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    return new MockResponse().setResponseCode(304);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.server.getRequestCount() == 1);
+
+            armOldCallback.set(true);
+            fixture.synchronizer.onDefinitionUpdate("seg", 1, 1);
+            Assert.assertTrue(oldCallbackStarted.await(1, TimeUnit.SECONDS));
+            ScheduledFuture<?> oldTask = pushTask(fixture);
+            fixture.synchronizer.onDefinitionUpdate("seg", 2, 500);
+            armOldCallback.set(false);
+            releaseOldCallback.countDown();
+            await(oldTask::isDone);
+
+            fixture.synchronizer.onDefinitionsChanged(Collections.emptySet());
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.server.getRequestCount() == 2);
+            Thread.sleep(600);
+            Assert.assertEquals(2, fixture.server.getRequestCount());
+        } finally {
+            releaseOldCallback.countDown();
+        }
+    }
+
     /** Covers removedReferenceCancelsPendingPush. */
     @Test
     public void removedReferenceCancelsPendingPush() throws Exception {
@@ -1297,6 +1346,19 @@ public class LargeSegmentSynchronizerTest {
                 + ",\"sn\":{\"u\":\"" + fixture.server.url(snapshotPath) + "\",\"f\":0,\"c\":0,\"k\":1}"
                 + ",\"dl\":[{\"u\":\"" + fixture.server.url(deltaPath)
                 + "\",\"f\":0,\"c\":0,\"k\":1,\"sc\":" + sc + ",\"tc\":" + tc + "}]}";
+    }
+
+    private static ScheduledFuture<?> pushTask(Fixture fixture) {
+        try {
+            Field slotsField = LargeSegmentSynchronizer.class.getDeclaredField("_slots");
+            slotsField.setAccessible(true);
+            Object slot = ((java.util.Map<?, ?>) slotsField.get(fixture.synchronizer)).get("seg");
+            Field pushTaskField = slot.getClass().getDeclaredField("_pushTask");
+            pushTaskField.setAccessible(true);
+            return (ScheduledFuture<?>) pushTaskField.get(slot);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
     }
 
     private static int slotCount(Fixture fixture) {

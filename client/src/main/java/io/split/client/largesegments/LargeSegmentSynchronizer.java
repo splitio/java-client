@@ -188,9 +188,10 @@ public final class LargeSegmentSynchronizer {
                     slot._pushTask.cancel(false);
                 }
                 slot._pushChangeNumber = changeNumber;
+                long pushToken = ++slot._pushToken;
                 long delayMs = intervalMs <= 0 ? 0 : Math.floorMod(_jitter.applyAsLong(intervalMs), intervalMs);
                 try {
-                    slot._pushTask = _pollExecutor.schedule(() -> triggerPush(slot, changeNumber), delayMs,
+                    slot._pushTask = _pollExecutor.schedule(() -> triggerPush(slot, changeNumber, pushToken), delayMs,
                             TimeUnit.MILLISECONDS);
                 } catch (RuntimeException e) {
                     slot._pushTask = null;
@@ -218,9 +219,15 @@ public final class LargeSegmentSynchronizer {
         }
     }
 
-    private void triggerPush(Slot slot, long changeNumber) {
+    private void triggerPush(Slot slot, long changeNumber, long pushToken) {
+        if (_beforeSlotLock != null) {
+            _beforeSlotLock.run();
+        }
         synchronized (_lifecycleLock) {
             synchronized (slot._lock) {
+                if (slot._pushToken != pushToken || slot._cancelled) {
+                    return;
+                }
                 slot._pushTask = null;
                 if (changeNumber < slot._pushChangeNumber) {
                     return;
@@ -329,6 +336,7 @@ public final class LargeSegmentSynchronizer {
                     slot._pushTask.cancel(false);
                     slot._pushTask = null;
                 }
+                slot._pushToken++;
             }
         }
         _rfdExecutor.shutdownNow();
@@ -792,6 +800,7 @@ public final class LargeSegmentSynchronizer {
                 slot._pushTask = null;
             }
             slot._pushChangeNumber = 0;
+            slot._pushToken++;
             _storage.remove(name);
             if (!slot._running) {
                 _slots.remove(name, slot);
@@ -998,6 +1007,7 @@ public final class LargeSegmentSynchronizer {
         private ScheduledFuture<?> _retryTask;
         private ScheduledFuture<?> _pushTask;
         private long _pushChangeNumber;
+        private long _pushToken;
 
         Slot(String name) {
             _name = name;
