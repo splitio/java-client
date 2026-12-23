@@ -12,6 +12,7 @@ public class LargeSegmentsConfigTest {
 
         Assert.assertTrue(config.enabled());
         Assert.assertNull(config.engine());
+        Assert.assertNull(config.storagePath());
         Assert.assertEquals(5_000_000L, config.memoryMaxKeys());
         Assert.assertEquals(2, config.maxConcurrentSyncs());
         Assert.assertEquals(5, config.maxConcurrentFetches());
@@ -23,6 +24,7 @@ public class LargeSegmentsConfigTest {
         LargeSegmentsConfig config = LargeSegmentsConfig.builder()
                 .enabled(false)
                 .engine("memory")
+                .storagePath("/tmp/large-segments")
                 .memoryMaxKeys(1000L)
                 .maxConcurrentSyncs(3)
                 .maxConcurrentFetches(7)
@@ -30,6 +32,7 @@ public class LargeSegmentsConfigTest {
 
         Assert.assertFalse(config.enabled());
         Assert.assertEquals("memory", config.engine());
+        Assert.assertEquals("/tmp/large-segments", config.storagePath());
         Assert.assertEquals(1000L, config.memoryMaxKeys());
         Assert.assertEquals(3, config.maxConcurrentSyncs());
         Assert.assertEquals(7, config.maxConcurrentFetches());

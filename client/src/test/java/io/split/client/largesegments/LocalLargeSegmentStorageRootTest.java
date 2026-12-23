@@ -1,0 +1,229 @@
+package io.split.client.largesegments;
+
+import com.google.gson.JsonObject;
+import io.split.client.utils.Json;
+import org.junit.Assert;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Base64;
+import java.util.Collections;
+
+/** Tests local storage-root safety, locking, layout, and state commits. */
+public class LocalLargeSegmentStorageRootTest {
+    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-23T00:00:00Z"), ZoneOffset.UTC);
+
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
+
+    /** Verifies network and FUSE filesystems are rejected without creating the storage root. */
+    @Test
+    public void unsupportedFilesystemIsRejectedWithoutTouchingPath() {
+        Path root = folder.getRoot().toPath().resolve("unsupported");
+        LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(root, "nfs4");
+        Assert.assertFalse(storage.isEnabled());
+        Assert.assertFalse(Files.exists(root));
+        Assert.assertFalse(LocalLargeSegmentStorageRoot.isSupportedFilesystem("fuseblk"));
+        Assert.assertTrue(LocalLargeSegmentStorageRoot.isSupportedFilesystem("ext4"));
+        Assert.assertTrue(LocalLargeSegmentStorageRoot.isSupportedFilesystem("tmpfs"));
+    }
+
+    /** Verifies a directory with unrelated content is refused without modifying it. */
+    @Test
+    public void foreignDirectoryIsRefusedWithoutTouchingContent() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("foreign");
+        Files.createDirectories(root);
+        Path existing = root.resolve("existing.txt");
+        Files.write(existing, "keep".getBytes(StandardCharsets.UTF_8));
+        LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(root, "ext4");
+        Assert.assertFalse(storage.isEnabled());
+        Assert.assertEquals("keep", new String(Files.readAllBytes(existing), StandardCharsets.UTF_8));
+        Assert.assertFalse(Files.exists(root.resolve("LOCK")));
+    }
+
+    /** Verifies a second factory cannot acquire the same lock and LOCK is never deleted. */
+    @Test
+    public void secondFactoryIsDisabledAndLockSurvivesClose() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("lock");
+        LocalLargeSegmentStorageRoot first = LocalLargeSegmentStorageRoot.open(root, "ext4");
+        Assert.assertTrue(first.isEnabled());
+        LocalLargeSegmentStorageRoot second = LocalLargeSegmentStorageRoot.open(root, "ext4");
+        Assert.assertFalse(second.isEnabled());
+        first.close();
+        Assert.assertTrue(Files.exists(root.resolve("LOCK")));
+        LocalLargeSegmentStorageRoot third = LocalLargeSegmentStorageRoot.open(root, "ext4");
+        Assert.assertTrue(third.isEnabled());
+        third.close();
+        Assert.assertTrue(Files.exists(root.resolve("LOCK")));
+    }
+
+    /** Verifies a lock held by an external JVM disables this factory. */
+    @Test
+    public void secondJvmLockIsRejected() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("jvm-lock");
+        String java = System.getProperty("java.home") + "/bin/java";
+        String classpath = new File("target/test-classes").getAbsolutePath() + File.pathSeparator
+                + new File("target/classes").getAbsolutePath();
+        Process process = new ProcessBuilder(java, "-cp", classpath,
+                "io.split.client.largesegments.LocalLargeSegmentStorageRootLockHolder", root.toString())
+                .redirectErrorStream(true).start();
+        try {
+            BufferedReader output = new BufferedReader(new InputStreamReader(process.getInputStream(),
+                    StandardCharsets.UTF_8));
+            Assert.assertEquals("locked", output.readLine());
+            LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(root, "ext4");
+            Assert.assertFalse(storage.isEnabled());
+        } finally {
+            process.destroy();
+            process.waitFor();
+        }
+        LocalLargeSegmentStorageRoot after = LocalLargeSegmentStorageRoot.open(root, "ext4");
+        Assert.assertTrue(after.isEnabled());
+        after.close();
+    }
+
+    /** Verifies an envId mismatch wipes segments and replaces layout.json atomically. */
+    @Test
+    public void envIdMismatchWipesSegmentsAndRewritesLayout() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("layout");
+        LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(root, "ext4");
+        Assert.assertTrue(storage.initializeAfterAuth(jwt("env-one"), "test-writer", CLOCK));
+        Path stale = root.resolve("segments/stale/generation");
+        Files.createDirectories(stale.getParent());
+        Files.write(stale, "stale".getBytes(StandardCharsets.UTF_8));
+
+        Assert.assertTrue(storage.initializeAfterAuth(jwt("env-two"), "new-writer", CLOCK));
+        Assert.assertFalse(Files.exists(stale));
+        JsonObject layout = Json.fromJson(new String(Files.readAllBytes(root.resolve("layout.json")),
+                StandardCharsets.UTF_8), JsonObject.class);
+        Assert.assertEquals(1, layout.get("layoutVersion").getAsInt());
+        Assert.assertEquals("env-two", layout.get("envId").getAsString());
+        Assert.assertEquals("new-writer", layout.get("createdBy").getAsString());
+        Assert.assertEquals("2026-12-23T00:00:00Z", layout.get("createdAt").getAsString());
+        storage.close();
+    }
+
+    /** Verifies an unknown layout version also wipes segments. */
+    @Test
+    public void unknownLayoutVersionWipesSegments() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("version");
+        LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(root, "ext4");
+        Files.createDirectories(root.resolve("segments/stale"));
+        Files.write(root.resolve("layout.json"),
+                "{\"layoutVersion\":2,\"envId\":\"env-one\"}".getBytes(StandardCharsets.UTF_8));
+        Assert.assertTrue(storage.initializeAfterAuth(jwt("env-one"), "test-writer", CLOCK));
+        Assert.assertFalse(Files.exists(root.resolve("segments/stale")));
+        JsonObject layout = Json.fromJson(new String(Files.readAllBytes(root.resolve("layout.json")),
+                StandardCharsets.UTF_8), JsonObject.class);
+        Assert.assertEquals(1, layout.get("layoutVersion").getAsInt());
+        storage.close();
+    }
+
+    /** Verifies unreadable state.json wipes segments and starts from an empty state. */
+    @Test
+    public void unreadableStateWipesSegments() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("state");
+        LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(root, "ext4");
+        Files.createDirectories(root.resolve("segments/stale"));
+        Files.write(root.resolve("state.json"), "not-json".getBytes(StandardCharsets.UTF_8));
+
+        LocalLargeSegmentStorageRoot.State state = storage.readState(CLOCK);
+        Assert.assertEquals(0, state.seq);
+        Assert.assertTrue(state.segments.isEmpty());
+        Assert.assertFalse(Files.exists(root.resolve("segments/stale")));
+        Assert.assertTrue(Files.exists(root.resolve("LOCK")));
+        storage.close();
+    }
+
+    /** Verifies a crash after the temporary write leaves the previous state file intact. */
+    @Test
+    public void crashBetweenWriteStepsPreservesPreviousState() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("crash");
+        LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(root, "ext4");
+        storage.writeState(new LocalLargeSegmentStorageRoot.State(7, "before", Collections.emptyMap()), CLOCK);
+        byte[] previous = Files.readAllBytes(root.resolve("state.json"));
+        Files.write(root.resolve("state.json.tmp"), "partial".getBytes(StandardCharsets.UTF_8));
+
+        LocalLargeSegmentStorageRoot.State state = storage.readState(CLOCK);
+        Assert.assertEquals(7, state.seq);
+        Assert.assertArrayEquals(previous, Files.readAllBytes(root.resolve("state.json")));
+        storage.close();
+    }
+
+    /** Verifies state structure, directory sanitization, and generation naming. */
+    @Test
+    public void stateAndNamesFollowLayoutContract() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("names");
+        LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(root, "ext4");
+        LocalLargeSegmentStorageRoot.StoreState store = new LocalLargeSegmentStorageRoot.StoreState("sqlite", "3.55.0.0", 2);
+        LocalLargeSegmentStorageRoot.SegmentState segment = new LocalLargeSegmentStorageRoot.SegmentState(
+                42, 100, store, "verified", "updated");
+        storage.writeState(new LocalLargeSegmentStorageRoot.State(9, "before",
+                Collections.singletonMap("segment", segment)), CLOCK);
+        LocalLargeSegmentStorageRoot.State state = storage.readState(CLOCK);
+        Assert.assertEquals(9, state.seq);
+        Assert.assertEquals(42, state.segments.get("segment").cn);
+        Assert.assertEquals(100, state.segments.get("segment").keys);
+        Assert.assertEquals("sqlite", state.segments.get("segment").store.engine);
+        Assert.assertEquals("3.55.0.0", state.segments.get("segment").store.engineVersion);
+        Assert.assertEquals(2, state.segments.get("segment").store.build);
+
+        String longName = "a b" + new String(new char[70]).replace('\0', 'x');
+        String directory = LocalLargeSegmentStorageRoot.segmentDirectoryName(longName);
+        Assert.assertTrue(directory.startsWith("a_b"));
+        Assert.assertEquals(12, directory.substring(directory.lastIndexOf('-') + 1).length());
+        Assert.assertTrue(directory.length() <= 77);
+        Assert.assertEquals("42-2", LocalLargeSegmentStorageRoot.generationDirectoryName(42, 2));
+        storage.close();
+    }
+
+    /** Verifies malformed JWTs do not write a layout. */
+    @Test
+    public void malformedJwtDoesNotWriteLayout() throws IOException {
+        Path root = folder.getRoot().toPath().resolve("jwt");
+        LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(root, "ext4");
+        Assert.assertFalse(storage.initializeAfterAuth("not-a-jwt", "test-writer", CLOCK));
+        Assert.assertFalse(Files.exists(root.resolve("layout.json")));
+        Assert.assertTrue(Files.exists(root.resolve("LOCK")));
+        storage.close();
+    }
+
+    private static String jwt(String envId) {
+        String payload = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                ("{\"x-fme-envId\":\"" + envId + "\"}").getBytes(StandardCharsets.UTF_8));
+        return "header." + payload + ".signature";
+    }
+}
+
+/** Holds a storage-root lock for the external-JVM regression. */
+final class LocalLargeSegmentStorageRootLockHolder {
+    private LocalLargeSegmentStorageRootLockHolder() { }
+
+    public static void main(String[] args) throws IOException {
+        LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(Paths.get(args[0]), "ext4");
+        if (!storage.isEnabled()) {
+            throw new IllegalStateException("Unable to acquire lock");
+        }
+        System.out.println("locked");
+        System.out.flush();
+        try {
+            Thread.sleep(5000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            storage.close();
+        }
+    }
+}

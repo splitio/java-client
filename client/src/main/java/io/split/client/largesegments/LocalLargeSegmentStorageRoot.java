@@ -1,0 +1,361 @@
+package io.split.client.largesegments;
+
+import com.google.gson.JsonObject;
+import io.split.client.utils.Json;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+final class LocalLargeSegmentStorageRoot {
+    private static final String LAYOUT = "layout.json";
+    private static final String LOCK = "LOCK";
+    private static final String STATE = "state.json";
+    private static final String SEGMENTS = "segments";
+
+    private final Path _root;
+    private final boolean _enabled;
+    private final FileChannel _lockChannel;
+    private final FileLock _lock;
+
+    private LocalLargeSegmentStorageRoot(Path root, boolean enabled, FileChannel lockChannel, FileLock lock) {
+        _root = root;
+        _enabled = enabled;
+        _lockChannel = lockChannel;
+        _lock = lock;
+    }
+
+    static LocalLargeSegmentStorageRoot open(Path root) {
+        try {
+            Path existing = root.toAbsolutePath();
+            while (existing != null && !Files.exists(existing)) {
+                existing = existing.getParent();
+            }
+            return open(root, existing == null ? null : Files.getFileStore(existing).type());
+        } catch (IOException | RuntimeException e) {
+            return new LocalLargeSegmentStorageRoot(root, false, null, null);
+        }
+    }
+
+    static LocalLargeSegmentStorageRoot open(Path root, String fileSystemType) {
+        if (root == null || !isSupportedFilesystem(fileSystemType)) {
+            return new LocalLargeSegmentStorageRoot(root, false, null, null);
+        }
+        try {
+            Path absolute = root.toAbsolutePath();
+            if (Files.exists(absolute) && !Files.isDirectory(absolute)) {
+                return new LocalLargeSegmentStorageRoot(root, false, null, null);
+            }
+            if (Files.isDirectory(absolute) && hasForeignContent(absolute)) {
+                return new LocalLargeSegmentStorageRoot(root, false, null, null);
+            }
+            Files.createDirectories(absolute);
+            Path lockPath = absolute.resolve(LOCK);
+            FileChannel channel = FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+            try {
+                FileLock lock = channel.tryLock();
+                if (lock == null) {
+                    channel.close();
+                    return new LocalLargeSegmentStorageRoot(root, false, null, null);
+                }
+                return new LocalLargeSegmentStorageRoot(root, true, channel, lock);
+            } catch (OverlappingFileLockException | IOException e) {
+                channel.close();
+                return new LocalLargeSegmentStorageRoot(root, false, null, null);
+            }
+        } catch (IOException | RuntimeException e) {
+            return new LocalLargeSegmentStorageRoot(root, false, null, null);
+        }
+    }
+
+    static boolean isSupportedFilesystem(String type) {
+        if (type == null) {
+            return false;
+        }
+        String normalized = type.toLowerCase(java.util.Locale.ROOT);
+        return normalized.equals("ext2") || normalized.equals("ext3") || normalized.equals("ext4")
+                || normalized.equals("xfs") || normalized.equals("btrfs") || normalized.equals("zfs")
+                || normalized.equals("tmpfs") || normalized.equals("ramfs") || normalized.equals("overlay")
+                || normalized.equals("rootfs") || normalized.equals("ntfs") || normalized.equals("vfat")
+                || normalized.equals("exfat") || normalized.equals("apfs") || normalized.equals("hfs+")
+                || normalized.equals("ufs");
+    }
+
+    private static boolean hasForeignContent(Path root) throws IOException {
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
+            for (Path entry : entries) {
+                String name = entry.getFileName().toString();
+                if (!LAYOUT.equals(name) && !LOCK.equals(name)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    boolean isEnabled() {
+        return _enabled;
+    }
+
+    Path path() {
+        return _root;
+    }
+
+    boolean initializeAfterAuth(String jwt, String createdBy, Clock clock) {
+        if (!_enabled) {
+            return false;
+        }
+        String envId = envIdFromJwt(jwt);
+        if (envId == null) {
+            return false;
+        }
+        try {
+            Path layoutPath = _root.resolve(LAYOUT);
+            Layout existing = readLayout(layoutPath);
+            if (existing == null || existing.layoutVersion != 1 || !envId.equals(existing.envId)) {
+                wipeSegments();
+            } else {
+                return true;
+            }
+            Layout layout = new Layout(1, envId, createdBy, Instant.now(clock).toString());
+            writeJsonAtomic(layoutPath, layout);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static Layout readLayout(Path path) throws IOException {
+        if (!Files.exists(path)) {
+            return null;
+        }
+        try {
+            return Json.fromJson(new String(Files.readAllBytes(path), StandardCharsets.UTF_8), Layout.class);
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    static String envIdFromJwt(String jwt) {
+        try {
+            String[] parts = jwt.split("\\.", -1);
+            if (parts.length != 3) {
+                return null;
+            }
+            JsonObject payload = Json.fromJson(new String(Base64.getUrlDecoder().decode(parts[1]),
+                    StandardCharsets.UTF_8), JsonObject.class);
+            return payload.get("x-fme-envId").getAsString();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    void writeState(State state, Clock clock) throws IOException {
+        if (!_enabled) {
+            return;
+        }
+        state.updatedAt = Instant.now(clock).toString();
+        writeJsonAtomic(_root.resolve(STATE), state);
+    }
+
+    State readState(Clock clock) {
+        if (!_enabled) {
+            return new State(0, Instant.now(clock).toString(), Collections.emptyMap());
+        }
+        try {
+            byte[] content = Files.readAllBytes(_root.resolve(STATE));
+            State state = Json.fromJson(new String(content, StandardCharsets.UTF_8), State.class);
+            if (state == null || state.segments == null) {
+                throw new IOException("Invalid state.json");
+            }
+            return state;
+        } catch (IOException | RuntimeException e) {
+            try {
+                wipeSegments();
+            } catch (IOException ignored) {
+                // The next commit retries the wipe.
+            }
+            return new State(0, Instant.now(clock).toString(), Collections.emptyMap());
+        }
+    }
+
+    private void wipeSegments() throws IOException {
+        Path segments = _root.resolve(SEGMENTS);
+        if (Files.exists(segments)) {
+            List<Path> paths = new ArrayList<>();
+            try (java.util.stream.Stream<Path> stream = Files.walk(segments)) {
+                stream.sorted(Comparator.reverseOrder()).forEach(paths::add);
+            }
+            for (Path path : paths) {
+                Files.deleteIfExists(path);
+            }
+        }
+        Files.createDirectories(segments);
+    }
+
+    private static void writeJsonAtomic(Path target, Object value) throws IOException {
+        Files.createDirectories(target.getParent());
+        Path tmp = target.resolveSibling(target.getFileName().toString() + ".tmp");
+        byte[] content = Json.toJson(value).getBytes(StandardCharsets.UTF_8);
+        try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.CREATE,
+                StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+            ByteBuffer buffer = ByteBuffer.wrap(content);
+            while (buffer.hasRemaining()) {
+                channel.write(buffer);
+            }
+            channel.force(true);
+        }
+        boolean moved = false;
+        try {
+            moveWithRetry(tmp, target);
+            moved = true;
+            forceDirectory(target.getParent());
+        } finally {
+            if (!moved) {
+                Files.deleteIfExists(tmp);
+            }
+        }
+    }
+
+    private static void moveWithRetry(Path tmp, Path target) throws IOException {
+        for (int attempt = 0; attempt < 5; attempt++) {
+            try {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                return;
+            } catch (AtomicMoveNotSupportedException | java.nio.file.AccessDeniedException e) {
+                if (attempt == 4) {
+                    throw e;
+                }
+                sleep(50);
+            }
+        }
+    }
+
+    private static void forceDirectory(Path directory) throws IOException {
+        try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+            channel.force(true);
+        } catch (IOException ignored) {
+            // Some platforms do not support opening a directory for fsync.
+        }
+    }
+
+    private static void sleep(long millis) throws IOException {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException(e);
+        }
+    }
+
+    void close() throws IOException {
+        try {
+            if (_lock != null) {
+                _lock.release();
+            }
+        } finally {
+            if (_lockChannel != null) {
+                _lockChannel.close();
+            }
+        }
+    }
+
+    static String segmentDirectoryName(String name) {
+        String sanitized = name.replaceAll("[^A-Za-z0-9._-]", "_");
+        if (sanitized.length() > 64) {
+            sanitized = sanitized.substring(0, 64);
+        }
+        return sanitized + "-" + sha256(name).substring(0, 12);
+    }
+
+    static String generationDirectoryName(long changeNumber, long build) {
+        return changeNumber + "-" + build;
+    }
+
+    private static String sha256(String value) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte current : digest) {
+                hex.append(String.format("%02x", current & 0xff));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
+    }
+
+    static final class Layout {
+        int layoutVersion;
+        String envId;
+        String createdBy;
+        String createdAt;
+
+        Layout(int layoutVersion, String envId, String createdBy, String createdAt) {
+            this.layoutVersion = layoutVersion;
+            this.envId = envId;
+            this.createdBy = createdBy;
+            this.createdAt = createdAt;
+        }
+    }
+
+    static final class State {
+        long seq;
+        String updatedAt;
+        Map<String, SegmentState> segments;
+
+        State(long seq, String updatedAt, Map<String, SegmentState> segments) {
+            this.seq = seq;
+            this.updatedAt = updatedAt;
+            this.segments = new HashMap<>(segments);
+        }
+    }
+
+    static final class SegmentState {
+        long cn;
+        long keys;
+        StoreState store;
+        String verifiedAt;
+        String updatedAt;
+
+        SegmentState(long cn, long keys, StoreState store, String verifiedAt, String updatedAt) {
+            this.cn = cn;
+            this.keys = keys;
+            this.store = store;
+            this.verifiedAt = verifiedAt;
+            this.updatedAt = updatedAt;
+        }
+    }
+
+    static final class StoreState {
+        String engine;
+        String engineVersion;
+        long build;
+
+        StoreState(String engine, String engineVersion, long build) {
+            this.engine = engine;
+            this.engineVersion = engineVersion;
+            this.build = build;
+        }
+    }
+}

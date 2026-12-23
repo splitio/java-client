@@ -13,14 +13,16 @@ public final class LargeSegmentsConfig {
 
     private final boolean _enabled;
     private final String _engine;
+    private final String _storagePath;
     private final long _memoryMaxKeys;
     private final int _maxConcurrentSyncs;
     private final int _maxConcurrentFetches;
 
-    private LargeSegmentsConfig(boolean enabled, String engine, long memoryMaxKeys, int maxConcurrentSyncs,
-                                int maxConcurrentFetches) {
+    private LargeSegmentsConfig(boolean enabled, String engine, String storagePath, long memoryMaxKeys,
+                                int maxConcurrentSyncs, int maxConcurrentFetches) {
         _enabled = enabled;
         _engine = engine;
+        _storagePath = storagePath;
         _memoryMaxKeys = memoryMaxKeys;
         _maxConcurrentSyncs = maxConcurrentSyncs;
         _maxConcurrentFetches = maxConcurrentFetches;
@@ -35,6 +37,11 @@ public final class LargeSegmentsConfig {
      */
     public String engine() {
         return _engine;
+    }
+
+    /** Returns the local storage root path, or null when disk storage was not configured. */
+    public String storagePath() {
+        return _storagePath;
     }
 
     public long memoryMaxKeys() {
@@ -56,6 +63,7 @@ public final class LargeSegmentsConfig {
     public static final class Builder {
         private boolean _enabled = true;
         private String _engine = null;
+        private String _storagePath = null;
         private long _memoryMaxKeys = DEFAULT_MEMORY_MAX_KEYS;
         private int _maxConcurrentSyncs = DEFAULT_MAX_CONCURRENT_SYNCS;
         private int _maxConcurrentFetches = DEFAULT_MAX_CONCURRENT_FETCHES;
@@ -75,6 +83,12 @@ public final class LargeSegmentsConfig {
          */
         public Builder engine(String engine) {
             _engine = engine;
+            return this;
+        }
+
+        /** Sets the local storage root used by disk-backed large-segment engines. Unset by default. */
+        public Builder storagePath(String storagePath) {
+            _storagePath = storagePath;
             return this;
         }
 
@@ -106,7 +120,8 @@ public final class LargeSegmentsConfig {
             if (_engine != null && !ENGINE_MEMORY.equals(_engine)) {
                 throw new IllegalArgumentException("largeSegments engine must be unset or \"" + ENGINE_MEMORY + "\": " + _engine);
             }
-            return new LargeSegmentsConfig(_enabled, _engine, _memoryMaxKeys, _maxConcurrentSyncs, _maxConcurrentFetches);
+            return new LargeSegmentsConfig(_enabled, _engine, _storagePath, _memoryMaxKeys,
+                    _maxConcurrentSyncs, _maxConcurrentFetches);
         }
     }
 }
