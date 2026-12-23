@@ -177,6 +177,28 @@
                 </executions>
             </plugin>
             <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.1.0</version>
+                <executions>
+                    <execution>
+                        <id>check-no-sqlite-classes</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>java</goal>
+                        </goals>
+                        <configuration>
+                            <mainClass>io.split.client.largesegments.SqliteJarExclusionCheck</mainClass>
+                            <classpathScope>test</classpathScope>
+                            <arguments>
+                                <arg>${project.build.directory}/${project.build.finalName}.jar</arg>
+                                <arg>${project.build.directory}/${project.build.finalName}-non-shaded.jar</arg>
+                            </arguments>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-source-plugin</artifactId>
                 <executions>
@@ -246,6 +268,12 @@
             <groupId>org.yaml</groupId>
             <artifactId>snakeyaml</artifactId>
             <version>2.0</version>
+        </dependency>
+        <dependency>
+            <groupId>org.xerial</groupId>
+            <artifactId>sqlite-jdbc</artifactId>
+            <version>3.55.0.0</version>
+            <optional>true</optional>
         </dependency>
         <!-- Test deps -->
         <dependency>
