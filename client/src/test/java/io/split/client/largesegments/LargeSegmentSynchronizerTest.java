@@ -987,6 +987,42 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers externalTriggerDuringFinalRetryIsNotDiscarded. */
+    @Test
+    public void externalTriggerDuringFinalRetryIsNotDiscarded() throws Exception {
+        CountDownLatch finalAttemptStarted = new CountDownLatch(1);
+        CountDownLatch releaseFinalAttempt = new CountDownLatch(1);
+        try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(1), upperBound -> 1)) {
+            AtomicInteger requests = new AtomicInteger();
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    if (requests.incrementAndGet() == 10) {
+                        finalAttemptStarted.countDown();
+                        try {
+                            if (!releaseFinalAttempt.await(2, TimeUnit.SECONDS)) {
+                                throw new AssertionError("Timed out waiting to release the final attempt");
+                            }
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(e);
+                        }
+                    }
+                    return new MockResponse().setResponseCode(500);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            Assert.assertTrue(finalAttemptStarted.await(1, TimeUnit.SECONDS));
+
+            fixture.synchronizer.sweep();
+            releaseFinalAttempt.countDown();
+
+            await(() -> requests.get() >= 11);
+        } finally {
+            releaseFinalAttempt.countDown();
+        }
+    }
+
     /** Covers nullReferencesAreIgnoredWithoutEvicting. */
     @Test
     public void nullReferencesAreIgnoredWithoutEvicting() throws Exception {
