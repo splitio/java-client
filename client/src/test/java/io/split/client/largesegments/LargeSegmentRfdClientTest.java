@@ -80,6 +80,9 @@ public class LargeSegmentRfdClientTest {
             Assert.assertEquals(429, throttled.statusCode().intValue());
             Assert.assertEquals(17, throttled.retryAfter().delaySeconds().longValue());
             Assert.assertEquals("17", throttled.retryAfter().value());
+            RfdResult.RetryAfter compatibleRetryAfter = throttled.retryAfter();
+            RetryAfter sharedRetryAfter = compatibleRetryAfter;
+            Assert.assertEquals("17", sharedRetryAfter.value());
 
             server.enqueue(new MockResponse().setResponseCode(503));
             Assert.assertTrue(client.fetch("segment") instanceof RfdResult.RetryableError);

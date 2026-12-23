@@ -127,8 +127,11 @@ public final class LargeSegmentRfdClient {
     }
 
     private RfdResult.RetryableError retryableHttpError(LargeSegmentHttpException error) {
+        RetryAfter retryAfter = LargeSegmentRetry.parseRetryAfter(error.retryAfter(), _clock);
+        RfdResult.RetryAfter compatibleRetryAfter = retryAfter == null ? null
+                : new RfdResult.RetryAfter(retryAfter.value(), retryAfter.delaySeconds());
         return new RfdResult.RetryableError("http_" + error.statusCode(), error.statusCode(),
-                LargeSegmentRetry.parseRetryAfter(error.retryAfter(), _clock), error);
+                compatibleRetryAfter, error);
     }
 
 }

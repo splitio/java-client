@@ -476,6 +476,27 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies that invalid callbacks and missing arguments become typed outcomes instead of escaping. */
+    @Test
+    public void invalidDownloadInputsAndCancellationFailuresAreContained() throws Exception {
+        byte[] content = bytes("content");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            LargeSegmentContentClient client = client(server, apache);
+            LargeSegmentDefinitionV2.File file = file(server.url("/content").uri(), content, 0, hash(content));
+
+            LargeSegmentContentResult.Failure missingFile =
+                    (LargeSegmentContentResult.Failure) client.download(null);
+            Assert.assertEquals("invalid_url", missingFile.reason());
+            Assert.assertTrue(client.download(file, null) instanceof LargeSegmentContentResult.Cancelled);
+            Assert.assertTrue(client.download(file, () -> {
+                throw new IllegalStateException("callback failure");
+            }) instanceof LargeSegmentContentResult.Cancelled);
+            Assert.assertEquals(0, server.getRequestCount());
+            server.shutdown();
+        }
+    }
+
     @Test
     public void httpOutcomesPreserveRetryMetadata() throws Exception {
         byte[] content = bytes("content");
