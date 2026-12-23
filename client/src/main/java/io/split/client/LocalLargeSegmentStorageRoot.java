@@ -1,4 +1,4 @@
-package io.split.client.largesegments;
+package io.split.client;
 
 import com.google.gson.JsonObject;
 import io.split.client.utils.Json;
@@ -29,7 +29,7 @@ import java.util.List;
 import java.util.Map;
 
 /** Owns the local large-segment storage directory and its cross-process lock. */
-public final class LocalLargeSegmentStorageRoot implements AutoCloseable {
+final class LocalLargeSegmentStorageRoot implements AutoCloseable {
     private static final String LAYOUT = "layout.json";
     private static final String LOCK = "LOCK";
     private static final String STATE = "state.json";
@@ -50,7 +50,7 @@ public final class LocalLargeSegmentStorageRoot implements AutoCloseable {
     }
 
     /** Opens a storage root using the detected backing filesystem. */
-    public static LocalLargeSegmentStorageRoot open(Path root) {
+    static LocalLargeSegmentStorageRoot open(Path root) {
         try {
             Path existing = root.toAbsolutePath();
             while (existing != null && !Files.exists(existing)) {
@@ -125,7 +125,7 @@ public final class LocalLargeSegmentStorageRoot implements AutoCloseable {
     }
 
     /** Returns whether this factory acquired the storage root. */
-    public boolean isEnabled() {
+    boolean isEnabled() {
         return _enabled;
     }
 

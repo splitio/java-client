@@ -1,4 +1,4 @@
-package io.split.client.largesegments;
+package io.split.client;
 
 import com.google.gson.JsonObject;
 import io.split.client.utils.Json;
@@ -117,7 +117,7 @@ public class LocalLargeSegmentStorageRootTest {
                 + new File("target/classes").getAbsolutePath();
         File processOutput = folder.newFile("jvm-lock-output");
         Process process = new ProcessBuilder(java, "-cp", classpath,
-                "io.split.client.largesegments.LocalLargeSegmentStorageRootLockHolder", root.toString(),
+                "io.split.client.LocalLargeSegmentStorageRootLockHolder", root.toString(),
                 signal.toString()).redirectErrorStream(true).redirectOutput(processOutput).start();
         try {
             Assert.assertEquals("locked", awaitLockSignal(process, signal, processOutput));

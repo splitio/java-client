@@ -1,7 +1,6 @@
 package io.split.client;
 
 import io.split.client.dtos.ProxyConfiguration;
-import io.split.client.largesegments.LocalLargeSegmentStorageRoot;
 import io.split.engine.evaluator.EvaluationContext;
 import io.split.engine.evaluator.EvaluatorImp;
 import io.split.engine.evaluator.Labels;
@@ -91,11 +90,13 @@ public class SplitFactoryLargeSegmentTest {
     /** Verifies an invalid path is rejected as a configuration error. */
     @Test
     public void invalidStoragePathFailsConfig() {
-        try {
-            LargeSegmentsConfig.builder().storagePath("\0").build();
-            Assert.fail("Expected an invalid storage path to fail configuration");
-        } catch (RuntimeException expected) {
-            Assert.assertTrue(expected instanceof java.nio.file.InvalidPathException);
+        for (String path : new String[]{"\0", "", " "}) {
+            try {
+                LargeSegmentsConfig.builder().storagePath(path).build();
+                Assert.fail("Expected an invalid storage path to fail configuration");
+            } catch (IllegalArgumentException expected) {
+                Assert.assertNotNull(expected.getMessage());
+            }
         }
     }
 

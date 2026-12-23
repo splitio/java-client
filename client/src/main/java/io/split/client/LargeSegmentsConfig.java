@@ -88,9 +88,15 @@ public final class LargeSegmentsConfig {
             return this;
         }
 
-        /** Sets the local storage root used by disk-backed large-segment engines. Unset by default. */
+        /**
+         * Sets and validates the local storage root used by disk-backed large-segment engines. Unset by default.
+         * Empty paths are rejected so the working directory cannot be selected accidentally.
+         */
         public Builder storagePath(String storagePath) {
             if (storagePath != null) {
+                if (storagePath.trim().isEmpty()) {
+                    throw new IllegalArgumentException("storagePath must not be empty");
+                }
                 Paths.get(storagePath);
             }
             _storagePath = storagePath;

@@ -41,7 +41,6 @@ import io.split.client.largesegments.LargeSegmentContentClient;
 import io.split.client.largesegments.LargeSegmentHttpClient;
 import io.split.client.largesegments.LargeSegmentRfdClient;
 import io.split.client.largesegments.LargeSegmentSynchronizer;
-import io.split.client.largesegments.LocalLargeSegmentStorageRoot;
 import io.split.client.utils.FileInputStreamProvider;
 import io.split.client.utils.FileTypeEnum;
 import io.split.client.utils.InputStreamProvider;
@@ -634,7 +633,7 @@ public class SplitFactoryImpl implements SplitFactory {
                     _log.warn("Large-segment local storage is disabled for the configured storage path");
                 }
             } catch (RuntimeException e) {
-                _log.warn("Large-segment local storage is disabled because the storage path is invalid");
+                _log.warn("Large-segment local storage is disabled because the storage path is invalid", e);
             }
             return _largeSegmentStorageRoot;
         }
