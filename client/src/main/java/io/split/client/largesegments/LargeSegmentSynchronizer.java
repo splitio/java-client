@@ -221,6 +221,7 @@ public final class LargeSegmentSynchronizer {
                     LOG.debug("Large segment push trigger could not be scheduled", e);
                 }
             }
+            evictIdleSlots();
         }
     }
 
