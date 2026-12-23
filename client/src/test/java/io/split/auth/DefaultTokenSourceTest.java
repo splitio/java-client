@@ -31,6 +31,16 @@ public class DefaultTokenSourceTest {
         Assert.assertNull(new Grant("jwt", 1000, null).envId());
     }
 
+    /** Verifies absent and JSON-null environment claims are both optional. */
+    @Test
+    public void missingAndNullEnvIdClaimsAreAccepted() throws Exception {
+        for (String payload : new String[]{"{\"exp\":2000}", "{\"exp\":2000,\"x-fme-envId\":null}"}) {
+            DefaultTokenSource source = new DefaultTokenSource(
+                    () -> new TokenSource.TokenResponse(jwtPayload(payload), "response"), new MutableClock(0), 60);
+            Assert.assertNull(source.current().envId());
+        }
+    }
+
     @Test
     public void currentUsesStrictSixtySecondMargin() throws Exception {
         MutableClock clock = new MutableClock(0);
@@ -266,7 +276,10 @@ public class DefaultTokenSourceTest {
     }
 
     private static String jwt(long expiresAt) {
-        String payload = "{\"exp\":" + expiresAt + ",\"x-fme-envId\":\"env-test\"}";
+        return jwtPayload("{\"exp\":" + expiresAt + ",\"x-fme-envId\":\"env-test\"}");
+    }
+
+    private static String jwtPayload(String payload) {
         return "e30." + Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(payload.getBytes(StandardCharsets.UTF_8)) + ".signature";
     }
