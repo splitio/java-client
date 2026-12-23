@@ -530,7 +530,7 @@ public class SqliteLargeSegmentStorageTest {
         Path database = folder.newFile("nocase.sqlite").toPath();
         execute(database, "PRAGMA application_id = 1179469105");
         execute(database, "PRAGMA user_version = 1");
-        execute(database, "CREATE TABLE keys (key TEXT NOT NULL PRIMARY KEY COLLATE NOCASE) WITHOUT ROWID");
+        execute(database, "CREATE TABLE keys (key TEXT NOT NULL PRIMARY KEY COLLATE NOCASE, note TEXT COLLATE BINARY) WITHOUT ROWID");
 
         LargeSegmentProducerStorage.ApplyResult result = _storage.adoptFile(_storage.commitToken("segment"),
                 "segment", -1, 1, 0, Files.newInputStream(database));
@@ -554,6 +554,58 @@ public class SqliteLargeSegmentStorageTest {
 
         Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
                 _storage.contains("segment", "a").state());
+    }
+
+    /** Verifies negative persisted counts are rejected instead of restoring an empty segment. */
+    @Test
+    public void negativePersistedCountIsNotRecovered() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        Path state = _root.path().resolve("state.json");
+        String json = new String(Files.readAllBytes(state), StandardCharsets.UTF_8);
+        Files.write(state, json.replace("\"keys\":1", "\"keys\":-1").getBytes(StandardCharsets.UTF_8));
+        _storage.close();
+        _root.close();
+
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                _storage.contains("segment", "a").state());
+    }
+
+    /** Verifies failed validation attempts do not consume full-verification intervals. */
+    @Test
+    public void verificationCounterAdvancesOnlyAfterCommit() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 2, true);
+        Assert.assertEquals(0, _storage.completedBuildCount());
+        Assert.assertTrue(_storage.applySnapshot(_storage.commitToken("segment"), "segment", -1, 1, 2,
+                stream("a\n")) instanceof LargeSegmentProducerStorage.Invalid);
+        Assert.assertEquals(0, _storage.completedBuildCount());
+
+        commitSnapshot("segment", -1, 1, "a");
+        Assert.assertEquals(1, _storage.completedBuildCount());
+        Assert.assertTrue(_storage.adoptFile(_storage.commitToken("segment"), "segment", 1, 2, 1,
+                stream("not-sqlite")) instanceof LargeSegmentProducerStorage.Invalid);
+        Assert.assertEquals(1, _storage.completedBuildCount());
+        Assert.assertTrue(_storage.applyDeltaChain("segment", 1, 2, Collections.singletonList(
+                new LargeSegmentProducerStorage.DeltaHop(1, 2, stream("+b\n"))))
+                instanceof LargeSegmentProducerStorage.Committed);
+        Assert.assertEquals(2, _storage.completedBuildCount());
+    }
+
+    /** Verifies metadata-poor custom loaders report unknown rather than a truncated package version. */
+    @Test
+    public void metadataPoorDriverVersionIsUnknown() {
+        ClassLoader metadataFree = new ClassLoader(ClassLoader.getSystemClassLoader()) {
+            @Override
+            public InputStream getResourceAsStream(String name) {
+                return null;
+            }
+        };
+        java.sql.Driver driver = (java.sql.Driver) java.lang.reflect.Proxy.newProxyInstance(metadataFree,
+                new Class<?>[] {java.sql.Driver.class}, (proxy, method, args) -> null);
+
+        Assert.assertEquals("unknown", SqliteLargeSegmentStorage.sqliteDriverVersion(driver));
     }
 
     /** Verifies null segment names never escape as unchecked host exceptions. */

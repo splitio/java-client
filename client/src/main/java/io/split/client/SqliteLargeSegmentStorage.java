@@ -69,6 +69,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private final List<Generation> _pendingRetirements = new ArrayList<>();
     private final Object _writerLock = new Object();
     private final AtomicLong _buildCounter = new AtomicLong();
+    private final AtomicLong _completedBuilds = new AtomicLong();
     private long _stateSeq;
     private volatile boolean _initialized;
     private volatile boolean _closed;
@@ -451,8 +452,8 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             if (saved.store.build >= _buildCounter.get()) {
                 _buildCounter.set(saved.store.build);
             }
-            if (saved.keys > Integer.MAX_VALUE) {
-                LOG.warn("Ignoring large segment {} generation {} because persisted key count {} exceeds the maximum",
+            if (saved.keys < 0 || saved.keys > Integer.MAX_VALUE) {
+                LOG.warn("Ignoring large segment {} generation {} because persisted key count {} is invalid",
                         entry.getKey(), saved.store.build, saved.keys);
                 continue;
             }
@@ -525,8 +526,13 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             }
             retire(previous);
             retirePending();
+            _completedBuilds.incrementAndGet();
             return new Committed(targetCn, keys);
         }
+    }
+
+    long completedBuildCount() {
+        return _completedBuilds.get();
     }
 
     private long buildFromDirectory(Path directory) {
@@ -668,7 +674,8 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     }
 
     private boolean requiresFullCheck() {
-        return _verification == LargeSegmentsConfig.Verification.FULL || _buildCounter.get() % _fullCheckInterval == 0;
+        return _verification == LargeSegmentsConfig.Verification.FULL
+                || (_completedBuilds.get() + 1) % _fullCheckInterval == 0;
     }
 
     private Path nextGenerationDirectory(String name, long targetCn) {
@@ -682,13 +689,11 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     }
 
     private boolean hasKeysSchema(Statement statement) throws SQLException {
-        String createSql;
         try (ResultSet table = statement.executeQuery(
-                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'keys'")) {
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'keys'")) {
             if (!table.next()) {
                 return false;
             }
-            createSql = table.getString(1);
         }
         boolean textKey = false;
         try (ResultSet columns = statement.executeQuery("PRAGMA table_info(keys)")) {
@@ -699,11 +704,22 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 }
             }
         }
-        if (!textKey || createSql == null) {
+        if (!textKey) {
             return false;
         }
-        String normalized = createSql.toUpperCase(java.util.Locale.ROOT);
-        return !normalized.contains("COLLATE") || normalized.contains("COLLATE BINARY");
+        try (ResultSet indexes = statement.executeQuery("PRAGMA index_list(keys)")) {
+            while (indexes.next()) {
+                String indexName = indexes.getString("name").replace("'", "''");
+                try (ResultSet columns = statement.executeQuery("PRAGMA index_xinfo('" + indexName + "')")) {
+                    while (columns.next()) {
+                        if (columns.getInt("key") == 1 && "key".equals(columns.getString("name"))) {
+                            return "BINARY".equalsIgnoreCase(columns.getString("coll"));
+                        }
+                    }
+                }
+            }
+            return false;
+        }
     }
 
     private boolean persistState() {
@@ -858,7 +874,14 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
 
     private static String sqliteDriverVersion() {
         try {
-            Driver driver = DriverManager.getDriver("jdbc:sqlite:");
+            return sqliteDriverVersion(DriverManager.getDriver("jdbc:sqlite:"));
+        } catch (SQLException | RuntimeException e) {
+            return "unknown";
+        }
+    }
+
+    static String sqliteDriverVersion(Driver driver) {
+        try {
             String version = readDriverVersion(driver, "/sqlite-jdbc.properties");
             if (version == null) {
                 version = readDriverVersion(driver, "/META-INF/maven/org.xerial/sqlite-jdbc/pom.properties");
@@ -866,9 +889,8 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             if (version == null) {
                 version = driver.getClass().getPackage().getImplementationVersion();
             }
-            return version == null || version.isEmpty()
-                    ? driver.getMajorVersion() + "." + driver.getMinorVersion() : version;
-        } catch (IOException | SQLException | RuntimeException e) {
+            return version == null || version.isEmpty() ? "unknown" : version;
+        } catch (IOException | RuntimeException e) {
             return "unknown";
         }
     }
