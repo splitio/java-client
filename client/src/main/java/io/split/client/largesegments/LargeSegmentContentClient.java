@@ -8,6 +8,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.SequenceInputStream;
@@ -113,7 +114,7 @@ public final class LargeSegmentContentClient {
 
             MessageDigest digest = newSha256();
             InputStream body = response.body();
-            List<InputStream> contentChunks = new ArrayList<>();
+            List<byte[]> contentChunks = new ArrayList<>();
             byte[] gzipPrefix = new byte[2];
             int gzipPrefixSize = 0;
             byte[] currentChunk = new byte[BUFFER_SIZE];
@@ -144,13 +145,13 @@ public final class LargeSegmentContentClient {
                 digest.update(currentChunk, currentChunkSize, read);
                 currentChunkSize += read;
                 if (currentChunkSize == BUFFER_SIZE) {
-                    contentChunks.add(new ByteArrayInputStream(currentChunk));
+                    contentChunks.add(currentChunk);
                     currentChunk = new byte[BUFFER_SIZE];
                     currentChunkSize = 0;
                 }
             }
             if (currentChunkSize > 0) {
-                contentChunks.add(new ByteArrayInputStream(Arrays.copyOf(currentChunk, currentChunkSize)));
+                contentChunks.add(Arrays.copyOf(currentChunk, currentChunkSize));
             }
 
             if (sizePresent && actualSize != file.size) {
@@ -171,10 +172,19 @@ public final class LargeSegmentContentClient {
             }
 
             try {
-                InputStream stream = new SequenceInputStream(Collections.enumeration(contentChunks));
-                return new LargeSegmentContentResult.Success(file.compression == COMPRESSION_GZIP
-                        ? new GZIPInputStream(stream)
-                        : stream, contentChunks.size());
+                InputStream stream = newContentStream(contentChunks);
+                if (file.compression == COMPRESSION_GZIP) {
+                    try (InputStream validation = new GZIPInputStream(stream)) {
+                        byte[] discard = new byte[BUFFER_SIZE];
+                        while (validation.read(discard) != -1) {
+                            // Validate the complete gzip stream without retaining decompressed content.
+                        }
+                    }
+                    stream = new GZIPInputStream(newContentStream(contentChunks));
+                }
+                return new LargeSegmentContentResult.Success(stream, contentChunks.size());
+            } catch (EOFException e) {
+                return new LargeSegmentContentResult.RetryableError("network", null, null, e);
             } catch (IOException e) {
                 return new LargeSegmentContentResult.Failure(FORMAT_MISMATCH, null, e);
             }
@@ -185,6 +195,8 @@ public final class LargeSegmentContentClient {
                     ? new LargeSegmentContentResult.RetryableError(e.reason(), null, null, e)
                     : new LargeSegmentContentResult.Failure(e.reason(), null, e);
         } catch (IOException e) {
+            return new LargeSegmentContentResult.RetryableError("network", null, null, e);
+        } catch (RuntimeException e) {
             return new LargeSegmentContentResult.RetryableError("network", null, null, e);
         }
     }
@@ -214,6 +226,14 @@ public final class LargeSegmentContentClient {
 
     private static boolean hasDeclaredSize(LargeSegmentDefinitionV2.File file) {
         return !(file instanceof LargeSegmentContentFile) || ((LargeSegmentContentFile) file).sizePresent();
+    }
+
+    private static InputStream newContentStream(List<byte[]> contentChunks) {
+        List<InputStream> streams = new ArrayList<>(contentChunks.size());
+        for (byte[] chunk : contentChunks) {
+            streams.add(new ByteArrayInputStream(chunk));
+        }
+        return new SequenceInputStream(Collections.enumeration(streams));
     }
 
     private static boolean isLoopback(String host) {

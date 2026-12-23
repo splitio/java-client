@@ -17,9 +17,11 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 
+/** Tests RFD parsing, URL construction, retry metadata, and response outcomes. */
 public class LargeSegmentRfdClientTest {
     private static final String EMPTY_DEFINITION = "{\"v\":\"2.0\",\"t\":\"LS_EMPTY\",\"cn\":42}";
 
+    /** Verifies DTO parsing and exact path encoding with optional change numbers. */
     @Test
     public void successParsesDtoAndUriBuilderEncodesNameAndOptionalSince() throws Exception {
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
@@ -40,6 +42,7 @@ public class LargeSegmentRfdClientTest {
         }
     }
 
+    /** Verifies a second unauthorized response is terminal after one token refresh. */
     @Test
     public void secondUnauthorizedIsTerminalFailure() throws Exception {
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
@@ -62,6 +65,7 @@ public class LargeSegmentRfdClientTest {
         }
     }
 
+    /** Verifies HTTP statuses map to their typed RFD outcomes. */
     @Test
     public void statusesMapToTypedOutcomes() throws Exception {
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
@@ -99,6 +103,7 @@ public class LargeSegmentRfdClientTest {
         }
     }
 
+    /** Verifies HTTP-date Retry-After values are metadata and never cause sleeping. */
     @Test
     public void httpDateRetryAfterIsMetadataAndDoesNotSleep() throws Exception {
         Instant now = Instant.parse("2026-12-18T00:00:00Z");
@@ -128,6 +133,7 @@ public class LargeSegmentRfdClientTest {
         }
     }
 
+    /** Verifies malformed and invalid DTOs remain distinct from network failures. */
     @Test
     public void malformedDtoAndValidationErrorsAreDistinctFromNetwork() throws Exception {
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
@@ -158,6 +164,7 @@ public class LargeSegmentRfdClientTest {
         }
     }
 
+    /** Verifies a connection failure during the response body is retryable. */
     @Test
     public void midBodyConnectionFailureIsRetryable() throws Exception {
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
@@ -174,6 +181,7 @@ public class LargeSegmentRfdClientTest {
         }
     }
 
+    /** Verifies a connection failure before the response is retryable. */
     @Test
     public void connectionFailureIsRetryable() throws Exception {
         MockWebServer server = new MockWebServer();
@@ -189,6 +197,7 @@ public class LargeSegmentRfdClientTest {
         }
     }
 
+    /** Verifies optional file-size presence survives RFD deserialization. */
     @Test
     public void fileSizePresenceIsPreserved() throws Exception {
         String template = "{\"v\":\"2.0\",\"t\":\"LS_NEW_DEFINITION\",\"cn\":42,"
