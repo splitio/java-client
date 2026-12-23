@@ -588,6 +588,34 @@ public final class LargeSegmentSynchronizer {
     }
 
     private Outcome downloadAndApplySnapshot(Slot slot, RunState state, LargeSegmentDefinitionV2 definition) {
+        if (_storage instanceof SqliteArtifactStorage
+                && ((SqliteArtifactStorage) _storage).preferSqliteArtifact()
+                && definition.snapshotAlternates != null) {
+            for (LargeSegmentDefinitionV2.File candidate : definition.snapshotAlternates) {
+                if (candidate == null || candidate.format != 3) {
+                    continue;
+                }
+                LargeSegmentContentResult result = _contentClient.download(candidate,
+                        () -> !isRunCurrent(slot, state._generation));
+                if (result instanceof LargeSegmentContentResult.Success) {
+                    InputStream stream = ((LargeSegmentContentResult.Success) result).decompressingStream();
+                    if (!isRunCurrent(slot, state._generation)) {
+                        closeContentStream(slot._name, stream);
+                        return Outcome.success();
+                    }
+                    LargeSegmentProducerStorage.ApplyResult adopted =
+                            ((SqliteArtifactStorage) _storage).adoptFile(state._commitToken, slot._name,
+                                    state._startCn, definition.changeNumber, candidate.keyCount, stream);
+                    if (!(adopted instanceof LargeSegmentProducerStorage.Invalid)) {
+                        return fromSnapshotApplyResult(slot, adopted);
+                    }
+                }
+                if (!isRunCurrent(slot, state._generation)) {
+                    return Outcome.success();
+                }
+                LOG.debug("Large segment {} SQLite artifact could not be adopted; using the text snapshot", slot._name);
+            }
+        }
         LargeSegmentDefinitionV2.File snapshot = definition.snapshot;
         if (snapshot == null) {
             return Outcome.retry(null);

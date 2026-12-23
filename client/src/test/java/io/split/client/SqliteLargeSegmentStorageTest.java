@@ -1,0 +1,420 @@
+package io.split.client;
+
+import io.split.auth.Grant;
+import io.split.auth.TokenSource;
+import io.split.storages.LargeSegmentConsumerStorage;
+import io.split.storages.LargeSegmentProducerStorage;
+import org.junit.After;
+import org.junit.Assert;
+import org.junit.Assume;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.mockito.Mockito;
+import org.slf4j.LoggerFactory;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+/** Tests the SQLite large-segment engine. */
+public class SqliteLargeSegmentStorageTest {
+    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-23T00:00:00Z"), ZoneOffset.UTC);
+
+    /** Temporary SQLite roots. */
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
+
+    private LocalLargeSegmentStorageRoot _root;
+    private SqliteLargeSegmentStorage _storage;
+
+    /** Closes storage generations and the root lock. */
+    @After
+    public void closeStorage() {
+        if (_storage != null) {
+            _storage.close();
+        }
+        if (_root != null) {
+            _root.close();
+        }
+    }
+
+    /** Verifies storage lifecycle, legacy methods, state transitions, and close behavior. */
+    @Test
+    public void storageLifecycleAndContracts() throws Exception {
+        newStorage("quick", 10, true);
+        Assert.assertEquals(java.util.Arrays.asList(1, 3), _storage.acceptedFormats());
+        Assert.assertTrue(_storage.canAdmit("segment", 1));
+        Assert.assertFalse(_storage.canAdmit("segment", -1));
+        Assert.assertTrue(_storage.applySnapshot("segment", -1, 1, 1, stream("a\n"))
+                instanceof LargeSegmentProducerStorage.Committed);
+        Assert.assertTrue(_storage.segmentNames().contains("segment"));
+
+        Assert.assertTrue(_storage.setEmpty("segment", 1, 2) instanceof LargeSegmentProducerStorage.Committed);
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.EMPTY,
+                _storage.contains("segment", "a").state());
+        LargeSegmentProducerStorage.CommitToken stale = _storage.commitToken("segment");
+        Assert.assertTrue(_storage.setEmpty(stale, "segment", 0, 3)
+                instanceof LargeSegmentProducerStorage.StaleCommit);
+
+        _storage.remove("segment");
+        Assert.assertFalse(_storage.segmentNames().contains("segment"));
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                _storage.contains("segment", "a").state());
+        commitSnapshot("segment", -1, 3, "a");
+        _storage.markCorrupt("segment");
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.CORRUPT,
+                _storage.contains("segment", "a").state());
+        _storage.markCorrupt("missing");
+        _storage.remove("missing");
+
+        _storage.close();
+        Assert.assertFalse(_storage.canAdmit("segment", 1));
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                _storage.contains("segment", "a").state());
+        _storage.close();
+    }
+
+    /** Verifies invalid snapshot, adoption, delta, and foreign-token inputs are contained. */
+    @Test
+    public void invalidInputsAreContained() throws Exception {
+        newStorage("quick", 10, true);
+        LargeSegmentProducerStorage.CommitToken foreign = new LargeSegmentProducerStorage.CommitToken() { };
+        Assert.assertTrue(_storage.applySnapshot(foreign, "segment", -1, 1, 1, stream("a\n"))
+                instanceof LargeSegmentProducerStorage.StaleCommit);
+        Assert.assertTrue(_storage.applySnapshot(_storage.commitToken("segment"), "segment", -1, 1, -1,
+                stream("a\n")) instanceof LargeSegmentProducerStorage.Invalid);
+        Assert.assertTrue(_storage.adoptFile(_storage.commitToken("segment"), "segment", -1, 1, -1,
+                stream("a\n")) instanceof LargeSegmentProducerStorage.Invalid);
+        Assert.assertTrue(_storage.adoptFile(foreign, "segment", -1, 1, 1, stream("a\n"))
+                instanceof LargeSegmentProducerStorage.StaleCommit);
+
+        Assert.assertTrue(_storage.applyDeltaChain("segment", -1, 1, Collections.singletonList(
+                new LargeSegmentProducerStorage.DeltaHop(-1, 1, stream("+a\n"))))
+                instanceof LargeSegmentProducerStorage.Invalid);
+        commitSnapshot("segment", -1, 1, "a");
+        Assert.assertTrue(_storage.applyDeltaChain("segment", 1, 2, Collections.singletonList(
+                new LargeSegmentProducerStorage.DeltaHop(1, 2, stream("invalid\n"))))
+                instanceof LargeSegmentProducerStorage.Invalid);
+        Assert.assertTrue(_storage.applyDeltaChain("segment", 1, 2, Collections.singletonList(
+                new LargeSegmentProducerStorage.DeltaHop(99, 2, stream("+b\n"))))
+                instanceof LargeSegmentProducerStorage.Invalid);
+    }
+
+    /** Verifies initialization failures and closed storage degrade without exceptions. */
+    @Test
+    public void initializationFailureIsNotReady() throws Exception {
+        _root = LocalLargeSegmentStorageRoot.open(folder.getRoot().toPath().resolve("storage"), "ext4");
+        TokenSource tokens = Mockito.mock(TokenSource.class);
+        Mockito.when(tokens.current()).thenThrow(new io.split.auth.AuthError("test", false));
+        _storage = new SqliteLargeSegmentStorage(_root, tokens, CLOCK, "quick", 10, true);
+
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                _storage.contains("segment", "a").state());
+        Assert.assertNull(_storage.commitToken("segment"));
+    }
+
+    /** Verifies WAL-backed artifacts are rejected instead of opened. */
+    @Test
+    public void adoptFileRejectsWalJournalMode() throws Exception {
+        newStorage("quick", 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        Path database = onlyDatabase();
+        execute(database, "PRAGMA journal_mode = WAL");
+
+        LargeSegmentProducerStorage.ApplyResult result = _storage.adoptFile(_storage.commitToken("segment"),
+                "segment", 1, 2, 1, Files.newInputStream(database));
+
+        assertInvalid(result, "sqlite_journal_mode");
+    }
+
+    /** Verifies non-ASCII lookups always bind TEXT, while a BLOB lookup misses. */
+    @Test
+    public void nonAsciiLookupsUseTextBinding() throws Exception {
+        newStorage("quick", 10, true);
+        commitSnapshot("segment", -1, 1, "a", "é", "😀");
+
+        Assert.assertTrue(_storage.contains("segment", "é").isMember());
+        Assert.assertTrue(_storage.contains("segment", "😀").isMember());
+        Assert.assertFalse(_storage.contains("segment", "missing").isMember());
+
+        Path database = onlyDatabase();
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + database.toUri()
+                + "?immutable=1&mode=ro");
+             PreparedStatement blob = connection.prepareStatement("SELECT 1 FROM keys WHERE key = ?")) {
+            blob.setBytes(1, "é".getBytes(StandardCharsets.UTF_8));
+            try (ResultSet result = blob.executeQuery()) {
+                Assert.assertFalse(result.next());
+            }
+        }
+    }
+
+    /** Verifies a valid SQLite artifact is adopted and version() reports the schema version. */
+    @Test
+    public void adoptFileAcceptsValidArtifact() throws Exception {
+        newStorage("full", 1, true);
+        commitSnapshot("segment", -1, 1, "a", "b");
+        Path valid = onlyDatabase();
+
+        LargeSegmentProducerStorage.ApplyResult result = _storage.adoptFile(_storage.commitToken("segment"),
+                "segment", 1, 2, 2, Files.newInputStream(valid));
+
+        Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Committed);
+        Assert.assertEquals(2, _storage.changeNumber("segment"));
+        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+        Assert.assertEquals("1", _storage.version());
+    }
+
+    /** Verifies a non-SQLite header is rejected. */
+    @Test
+    public void adoptFileRejectsWrongHeader() throws Exception {
+        newStorage("quick", 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        Path invalid = folder.newFile("invalid.sqlite").toPath();
+        Files.write(invalid, "not-a-sqlite-file".getBytes(StandardCharsets.UTF_8));
+
+        LargeSegmentProducerStorage.ApplyResult result = _storage.adoptFile(_storage.commitToken("segment"),
+                "segment", 1, 2, 1, Files.newInputStream(invalid));
+
+        assertInvalid(result, "sqlite_header");
+        Assert.assertEquals(1, _storage.changeNumber("segment"));
+    }
+
+    /** Verifies a foreign application_id is rejected. */
+    @Test
+    public void adoptFileRejectsWrongApplicationId() throws Exception {
+        newStorage("quick", 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        Path database = onlyDatabase();
+        execute(database, "PRAGMA application_id = 123");
+
+        LargeSegmentProducerStorage.ApplyResult result = _storage.adoptFile(_storage.commitToken("segment"),
+                "segment", 1, 2, 1, Files.newInputStream(database));
+
+        assertInvalid(result, "sqlite_application_id");
+    }
+
+    /** Verifies an unsupported user_version is rejected. */
+    @Test
+    public void adoptFileRejectsUnsupportedUserVersion() throws Exception {
+        newStorage("quick", 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        Path database = onlyDatabase();
+        execute(database, "PRAGMA user_version = 2");
+
+        LargeSegmentProducerStorage.ApplyResult result = _storage.adoptFile(_storage.commitToken("segment"),
+                "segment", 1, 2, 1, Files.newInputStream(database));
+
+        assertInvalid(result, "sqlite_user_version");
+    }
+
+    /** Verifies insert-or-ignore and delete-if-present are idempotent and stale re-apply is inert. */
+    @Test
+    public void deltaReapplyIsIdempotent() throws Exception {
+        newStorage("quick", 10, true);
+        commitSnapshot("segment", -1, 1, "a", "b");
+        LargeSegmentProducerStorage.CommitToken token = _storage.commitToken("segment");
+        List<LargeSegmentProducerStorage.DeltaHop> hop = Collections.singletonList(
+                new LargeSegmentProducerStorage.DeltaHop(1, 2,
+                        stream("-a\n+b\n+c\n-missing\n")));
+
+        Assert.assertTrue(_storage.applyDeltaChain(token, "segment", 1, 2, hop)
+                instanceof LargeSegmentProducerStorage.Committed);
+        Assert.assertFalse(_storage.contains("segment", "a").isMember());
+        Assert.assertTrue(_storage.contains("segment", "b").isMember());
+        Assert.assertTrue(_storage.contains("segment", "c").isMember());
+
+        Assert.assertTrue(_storage.applyDeltaChain(token, "segment", 1, 2, hop)
+                instanceof LargeSegmentProducerStorage.StaleCommit);
+        Assert.assertTrue(_storage.contains("segment", "b").isMember());
+        Assert.assertTrue(_storage.contains("segment", "c").isMember());
+    }
+
+    /** Verifies strict ordering and declared-count enforcement during a snapshot build. */
+    @Test
+    public void snapshotOrderAndCountAreEnforced() throws Exception {
+        newStorage("quick", 10, true);
+        LargeSegmentProducerStorage.CommitToken token = _storage.commitToken("segment");
+        Assert.assertTrue(_storage.applySnapshot(token, "segment", -1, 1, 2, stream("b\na\n"))
+                instanceof LargeSegmentProducerStorage.Invalid);
+
+        token = _storage.commitToken("segment");
+        Assert.assertTrue(_storage.applySnapshot(token, "segment", -1, 1, 2, stream("a\n"))
+                instanceof LargeSegmentProducerStorage.Invalid);
+
+        token = _storage.commitToken("segment");
+        Assert.assertTrue(_storage.applySnapshot(token, "segment", -1, 1, 1,
+                stream("a\rb\n")) instanceof LargeSegmentProducerStorage.Invalid);
+    }
+
+    /** Verifies readers see complete old or new generations during repeated builds. */
+    @Test
+    public void concurrentLookupsDuringAnotherBuild() throws Exception {
+        newStorage("quick", 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        ExecutorService executor = Executors.newFixedThreadPool(4, runnable -> {
+            Thread thread = new Thread(runnable, "sqlite-lookup-test");
+            thread.setDaemon(true);
+            return thread;
+        });
+        try {
+            for (int build = 0; build < 10; build++) {
+                CountDownLatch start = new CountDownLatch(1);
+                List<Future<Boolean>> readers = new ArrayList<>();
+                for (int i = 0; i < 4; i++) {
+                    readers.add(executor.submit(() -> {
+                        start.await();
+                        for (int j = 0; j < 100; j++) {
+                            LargeSegmentConsumerStorage.LookupResult result = _storage.contains("segment", "a");
+                            if (result.state() != LargeSegmentConsumerStorage.State.VALID || !result.isMember()) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    }));
+                }
+                start.countDown();
+                commitSnapshot("segment", build + 1, build + 2, snapshotKeys(build));
+                for (Future<Boolean> reader : readers) {
+                    Assert.assertTrue(reader.get(5, TimeUnit.SECONDS));
+                }
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /** Verifies persisted generations are recovered with their engine version. */
+    @Test
+    public void persistedGenerationIsRecovered() throws Exception {
+        newStorage("quick", 10, true);
+        commitSnapshot("segment", -1, 7, "a", "b");
+        Assert.assertEquals(1, _root.readState(CLOCK).segments.size());
+        LocalLargeSegmentStorageRoot.SegmentState saved = _root.readState(CLOCK).segments.get("segment");
+        Assert.assertEquals(7, saved.cn);
+        Assert.assertEquals(2, saved.keys);
+        Assert.assertEquals(1, saved.store.build);
+        Assert.assertTrue(Files.exists(_root.path().resolve("segments")
+                .resolve(LocalLargeSegmentStorageRoot.segmentDirectoryName("segment"))
+                .resolve("7-1").resolve("keys.sqlite")));
+        _storage.close();
+        _root.close();
+
+        newStorage("quick", 10, true);
+        Assert.assertEquals(1, _root.readState(CLOCK).segments.size());
+        Assert.assertTrue(Files.exists(_root.path().resolve("segments")
+                .resolve(LocalLargeSegmentStorageRoot.segmentDirectoryName("segment"))
+                .resolve("7-1").resolve("keys.sqlite")));
+        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+        Assert.assertEquals(7, _storage.changeNumber("segment"));
+        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+        Assert.assertEquals("1", _storage.version());
+    }
+
+    /** Runs the optional 1M-key smoke benchmark when explicitly enabled. */
+    @Test
+    public void smokeBenchmarkOneMillionKeys() throws Exception {
+        Assume.assumeTrue("true".equals(System.getProperty("largeSegments.sqlite.benchmark")));
+        newStorage("quick", 10, true);
+        StringBuilder input = new StringBuilder(8_000_000);
+        for (int i = 0; i < 1_000_000; i++) {
+            input.append(String.format("k%07d\n", i));
+        }
+        long start = System.nanoTime();
+        LargeSegmentProducerStorage.CommitToken token = _storage.commitToken("segment");
+        Assert.assertTrue(_storage.applySnapshot(token, "segment", -1, 1, 1_000_000,
+                stream(input.toString())) instanceof LargeSegmentProducerStorage.Committed);
+        long buildMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        Assert.assertTrue(_storage.contains("segment", "k0000000").isMember());
+        Assert.assertTrue(_storage.contains("segment", "k0999999").isMember());
+        Assert.assertFalse(_storage.contains("segment", "missing").isMember());
+        LoggerFactory.getLogger(SqliteLargeSegmentStorageTest.class)
+                .info("SQLite 1M-key smoke benchmark: buildMs={}, dbBytes={}", buildMs, onlyDatabaseSize());
+    }
+
+    private long onlyDatabaseSize() throws IOException {
+        return Files.size(onlyDatabase());
+    }
+
+    private void newStorage(String verification, int fullCheckInterval, boolean preferArtifact) throws Exception {
+        _root = LocalLargeSegmentStorageRoot.open(folder.getRoot().toPath().resolve("storage"), "ext4");
+        TokenSource tokens = Mockito.mock(TokenSource.class);
+        Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null, "env-one"));
+        _storage = new SqliteLargeSegmentStorage(_root, tokens, CLOCK, verification, fullCheckInterval, preferArtifact);
+    }
+
+    private void commitSnapshot(String name, long expectedStartCn, long targetCn, String... keys) {
+        commitSnapshot(name, expectedStartCn, targetCn, String.join("\n", keys) + "\n");
+    }
+
+    private void commitSnapshot(String name, long expectedStartCn, long targetCn, String input) {
+        if (!input.endsWith("\n")) {
+            input += "\n";
+        }
+        LargeSegmentProducerStorage.CommitToken token = _storage.commitToken(name);
+        LargeSegmentProducerStorage.ApplyResult result = _storage.applySnapshot(token, name, expectedStartCn, targetCn,
+                countLines(input), stream(input));
+        if (result instanceof LargeSegmentProducerStorage.Error) {
+            LargeSegmentProducerStorage.Error error = (LargeSegmentProducerStorage.Error) result;
+            throw new AssertionError(error.reason(), error.cause());
+        }
+        if (result instanceof LargeSegmentProducerStorage.Invalid) {
+            throw new AssertionError(((LargeSegmentProducerStorage.Invalid) result).reason());
+        }
+        Assert.assertTrue(String.valueOf(result), result instanceof LargeSegmentProducerStorage.Committed);
+    }
+
+    private static int countLines(String input) {
+        return input.isEmpty() ? 0 : input.split("\n", -1).length - 1;
+    }
+
+    private static String snapshotKeys(int build) {
+        StringBuilder input = new StringBuilder("a\n");
+        for (int i = 0; i < 200; i++) {
+            input.append(String.format("k%03d\n", i));
+        }
+        return input.toString();
+    }
+
+    private Path onlyDatabase() throws IOException {
+        try (java.util.stream.Stream<Path> paths = Files.walk(_root.path().resolve("segments"))) {
+            return paths.filter(path -> path.getFileName().toString().equals("keys.sqlite"))
+                    .findFirst().orElseThrow(() -> new AssertionError("No SQLite database found"));
+        }
+    }
+
+    private static void execute(Path database, String sql) throws Exception {
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + database.toUri());
+             Statement statement = connection.createStatement()) {
+            statement.execute(sql);
+        }
+    }
+
+    private static void assertInvalid(LargeSegmentProducerStorage.ApplyResult result, String reason) {
+        Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Invalid);
+        Assert.assertEquals(reason, ((LargeSegmentProducerStorage.Invalid) result).reason());
+    }
+
+    private static InputStream stream(String value) {
+        return new ByteArrayInputStream(value.getBytes(StandardCharsets.UTF_8));
+    }
+}

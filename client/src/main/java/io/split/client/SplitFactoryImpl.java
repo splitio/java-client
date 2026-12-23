@@ -41,6 +41,7 @@ import io.split.client.largesegments.LargeSegmentContentClient;
 import io.split.client.largesegments.LargeSegmentHttpClient;
 import io.split.client.largesegments.LargeSegmentRfdClient;
 import io.split.client.largesegments.LargeSegmentSynchronizer;
+import io.split.client.largesegments.SqliteEngineAvailability;
 import io.split.client.utils.FileInputStreamProvider;
 import io.split.client.utils.FileTypeEnum;
 import io.split.client.utils.InputStreamProvider;
@@ -75,6 +76,8 @@ import io.split.service.SplitHttpClientImpl;
 import io.split.service.SplitHttpClient;
 
 import io.split.storages.SegmentCache;
+import io.split.storages.LargeSegmentConsumerStorage;
+import io.split.storages.LargeSegmentProducerStorage;
 import io.split.storages.SegmentCacheConsumer;
 import io.split.storages.SegmentCacheProducer;
 import io.split.storages.SplitCache;
@@ -194,6 +197,7 @@ public class SplitFactoryImpl implements SplitFactory {
     private final LargeSegmentHttpClient _largeSegmentHttpClient;
     private final LargeSegmentRfdClient _largeSegmentRfdClient;
     private final LargeSegmentSynchronizer _largeSegmentSynchronizer;
+    private final LargeSegmentConsumerStorage _largeSegmentStorage;
     private final String _largeSegmentStoragePath;
     private final Object _largeSegmentStorageRootLock = new Object();
     private LocalLargeSegmentStorageRoot _largeSegmentStorageRoot;
@@ -226,9 +230,14 @@ public class SplitFactoryImpl implements SplitFactory {
         _gates = new SDKReadinessGates();
 
         _requestDecorator = new RequestDecorator(config.customHeaderDecorator());
+        _largeSegmentStoragePath = config.largeSegments().storagePath();
         boolean largeSegmentsMemory = config.largeSegments().enabled()
                 && LargeSegmentsConfig.ENGINE_MEMORY.equals(config.largeSegments().engine());
-        SSLContext sslContext = config.alternativeHTTPModule() == null || largeSegmentsMemory
+        boolean largeSegmentsSqlite = config.largeSegments().enabled()
+                && LargeSegmentsConfig.ENGINE_SQLITE.equals(config.largeSegments().engine())
+                && SqliteEngineAvailability.unavailableLabel() == null;
+        boolean largeSegmentsActive = largeSegmentsMemory || largeSegmentsSqlite;
+        SSLContext sslContext = config.alternativeHTTPModule() == null || largeSegmentsActive
                 ? buildSSLContext(config)
                 : null;
         // HttpClient
@@ -247,24 +256,39 @@ public class SplitFactoryImpl implements SplitFactory {
         RuleBasedSegmentCache ruleBasedSegmentCache = new RuleBasedSegmentCacheInMemoryImp();
         FlagSetsFilter flagSetsFilter = new FlagSetsFilterImpl(config.getSetsFilter());
         SplitCache splitCache = new InMemoryCacheImp(flagSetsFilter);
-        InMemoryLargeSegmentStorage largeSegmentStorage = null;
+        LargeSegmentConsumerStorage largeSegmentStorage = null;
         TokenSource largeSegmentTokenSource = null;
         LargeSegmentHttpClient largeSegmentHttpClient = null;
         LargeSegmentRfdClient largeSegmentRfdClient = null;
         LargeSegmentSynchronizer largeSegmentSynchronizer = null;
-        if (largeSegmentsMemory) {
-            largeSegmentStorage = new InMemoryLargeSegmentStorage(config.largeSegments().memoryMaxKeys());
+        if (largeSegmentsActive) {
             largeSegmentTokenSource = new DefaultTokenSource(
                     new V3AuthTokenFetcher(_splitHttpClient, config.authServiceURL(), _telemetryStorageProducer));
-            largeSegmentHttpClient = new LargeSegmentHttpClient(buildLargeSegmentsHttpClient(config, sslContext),
-                    largeSegmentTokenSource, _requestDecorator);
-            largeSegmentRfdClient = new LargeSegmentRfdClient(_rootTarget, largeSegmentHttpClient);
-            largeSegmentSynchronizer = new LargeSegmentSynchronizer(largeSegmentStorage, largeSegmentRfdClient,
-                    new LargeSegmentContentClient(largeSegmentHttpClient), largeSegmentHttpClient,
-                    config.largeSegments().maxConcurrentSyncs(), config.largeSegments().maxConcurrentFetches(),
-                    TimeUnit.SECONDS.toMillis(config.featuresRefreshRate()), config.getThreadFactory());
+            if (largeSegmentsMemory) {
+                largeSegmentStorage = new InMemoryLargeSegmentStorage(config.largeSegments().memoryMaxKeys());
+            } else {
+                LocalLargeSegmentStorageRoot root = largeSegmentStorageRoot();
+                if (root != null && root.isEnabled()) {
+                    largeSegmentStorage = new SqliteLargeSegmentStorage(root, largeSegmentTokenSource,
+                            config.largeSegments().verification(), config.largeSegments().fullCheckInterval(),
+                            config.largeSegments().preferSqliteArtifact());
+                }
+            }
+            if (largeSegmentStorage != null) {
+                largeSegmentHttpClient = new LargeSegmentHttpClient(buildLargeSegmentsHttpClient(config, sslContext),
+                        largeSegmentTokenSource, _requestDecorator);
+                largeSegmentRfdClient = new LargeSegmentRfdClient(_rootTarget, largeSegmentHttpClient);
+                largeSegmentSynchronizer = new LargeSegmentSynchronizer(
+                        (LargeSegmentProducerStorage) largeSegmentStorage, largeSegmentRfdClient,
+                        new LargeSegmentContentClient(largeSegmentHttpClient), largeSegmentHttpClient,
+                        config.largeSegments().maxConcurrentSyncs(), config.largeSegments().maxConcurrentFetches(),
+                        TimeUnit.SECONDS.toMillis(config.featuresRefreshRate()), config.getThreadFactory());
+            } else {
+                largeSegmentTokenSource = null;
+            }
         }
         _largeSegmentSynchronizer = largeSegmentSynchronizer;
+        _largeSegmentStorage = largeSegmentStorage;
         if (largeSegmentTokenSource != null) {
             largeSegmentTokenSource.onRefresh(() -> {
                 _telemetryStorageProducer.recordTokenRefreshes();
@@ -367,7 +391,6 @@ public class SplitFactoryImpl implements SplitFactory {
             shutdown.setName("split-destroy-worker");
             Runtime.getRuntime().addShutdownHook(shutdown);
         }
-        _largeSegmentStoragePath = config.largeSegments().storagePath();
     }
 
     // Constructor for consumer mode
@@ -386,6 +409,7 @@ public class SplitFactoryImpl implements SplitFactory {
         _largeSegmentRfdClient = null;
         _largeSegmentSynchronizer = null;
         _largeSegmentStoragePath = null;
+        _largeSegmentStorage = null;
 
         Metadata metadata = new Metadata(config.ipAddressEnabled(), SplitClientConfig.splitSdkVersion);
         _userStorageWrapper = new UserStorageWrapper(customStorageWrapper);
@@ -496,6 +520,7 @@ public class SplitFactoryImpl implements SplitFactory {
         _largeSegmentRfdClient = null;
         _largeSegmentSynchronizer = null;
         _largeSegmentStoragePath = null;
+        _largeSegmentStorage = null;
         _telemetryStorageProducer = new NoopTelemetryStorage();
 
         SegmentCache segmentCache = new SegmentCacheInMemoryImpl();
@@ -637,6 +662,13 @@ public class SplitFactoryImpl implements SplitFactory {
     }
 
     private void closeLocalStorageRoot() {
+        if (_largeSegmentStorage instanceof AutoCloseable) {
+            try {
+                ((AutoCloseable) _largeSegmentStorage).close();
+            } catch (Exception e) {
+                _log.warn("Unable to close large-segment storage", e);
+            }
+        }
         synchronized (_largeSegmentStorageRootLock) {
             _largeSegmentStorageRootClosed = true;
             if (_largeSegmentStorageRoot == null) {

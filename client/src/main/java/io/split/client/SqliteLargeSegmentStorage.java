@@ -1,0 +1,808 @@
+package io.split.client;
+
+import io.split.auth.Grant;
+import io.split.client.largesegments.SqliteArtifactStorage;
+import io.split.auth.TokenSource;
+import io.split.storages.LargeSegmentConsumerStorage;
+import io.split.storages.LargeSegmentProducerStorage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+
+final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, LargeSegmentProducerStorage,
+        SqliteArtifactStorage, AutoCloseable {
+    private static final Logger LOG = LoggerFactory.getLogger(SqliteLargeSegmentStorage.class);
+    private static final String ENGINE = "sqlite";
+    private static final String ENGINE_VERSION = "1";
+    private static final int APPLICATION_ID = 0x464D4531;
+    private static final int USER_VERSION = 1;
+    private static final int PAGE_SIZE = 4096;
+    private static final int MAX_KEY_BYTES = 250;
+    private static final int READER_POOL_SIZE = 2;
+    private static final byte[] SQLITE_HEADER = "SQLite format 3\0".getBytes(StandardCharsets.ISO_8859_1);
+
+    private final LocalLargeSegmentStorageRoot _root;
+    private final TokenSource _tokens;
+    private final Clock _clock;
+    private final String _verification;
+    private final int _fullCheckInterval;
+    private final boolean _preferSqliteArtifact;
+    private final ConcurrentHashMap<String, AtomicReference<Generation>> _segments = new ConcurrentHashMap<>();
+    private final Object _writerLock = new Object();
+    private final AtomicLong _buildCounter = new AtomicLong();
+    private long _stateSeq;
+    private boolean _initialized;
+    private boolean _closed;
+
+    SqliteLargeSegmentStorage(LocalLargeSegmentStorageRoot root, TokenSource tokens,
+                              String verification, int fullCheckInterval, boolean preferSqliteArtifact) {
+        this(root, tokens, Clock.systemUTC(), verification, fullCheckInterval, preferSqliteArtifact);
+    }
+
+    SqliteLargeSegmentStorage(LocalLargeSegmentStorageRoot root, TokenSource tokens, Clock clock,
+                              String verification, int fullCheckInterval, boolean preferSqliteArtifact) {
+        _root = root;
+        _tokens = tokens;
+        _clock = clock;
+        _verification = verification;
+        _fullCheckInterval = fullCheckInterval;
+        _preferSqliteArtifact = preferSqliteArtifact;
+    }
+
+    @Override
+    public LookupResult contains(String name, String key) {
+        if (!ensureInitialized()) {
+            return new LookupResult(State.NOT_READY, -1, false);
+        }
+        while (true) {
+            AtomicReference<Generation> slot = _segments.get(name);
+            Generation generation = slot == null ? null : slot.get();
+            if (generation == null) {
+                return new LookupResult(State.NOT_READY, -1, false);
+            }
+            if (generation._state != State.VALID) {
+                return new LookupResult(generation._state, generation._cn, false);
+            }
+            try {
+                ReadPool pool = generation.beginRead();
+                if (pool == null) {
+                    continue;
+                }
+                try {
+                    return new LookupResult(State.VALID, generation._cn, key != null && pool.contains(key));
+                } finally {
+                    generation.endRead();
+                }
+            } catch (SQLException | RuntimeException e) {
+                LOG.warn("Large segment {} SQLite lookup failed", name, e);
+                markCorrupt(name);
+                return new LookupResult(State.CORRUPT, generation._cn, false);
+            }
+        }
+    }
+
+    @Override
+    public long changeNumber(String name) {
+        AtomicReference<Generation> slot = _segments.get(name);
+        Generation generation = slot == null ? null : slot.get();
+        return generation == null || (generation._state != State.VALID && generation._state != State.EMPTY)
+                ? -1 : generation._cn;
+    }
+
+    @Override
+    public Set<String> segmentNames() {
+        Set<String> names = new HashSet<>();
+        for (Map.Entry<String, AtomicReference<Generation>> entry : _segments.entrySet()) {
+            if (entry.getValue().get() != null) {
+                names.add(entry.getKey());
+            }
+        }
+        return Collections.unmodifiableSet(names);
+    }
+
+    @Override
+    public List<Integer> acceptedFormats() {
+        return Arrays.asList(1, 3);
+    }
+
+    @Override
+    public boolean canAdmit(String name, long k) {
+        return canAdmit(commitToken(name), name, k);
+    }
+
+    @Override
+    public CommitToken commitToken(String name) {
+        if (!ensureInitialized()) {
+            return null;
+        }
+        AtomicReference<Generation> slot = slot(name);
+        return new SqliteCommitToken(name, slot, slot.get());
+    }
+
+    @Override
+    public boolean canAdmit(CommitToken token, String name, long k) {
+        return k >= 0 && commitStart(token) != null && !_closed;
+    }
+
+    @Override
+    public ApplyResult applySnapshot(String name, long expectedStartCn, long targetCn, long k, InputStream stream) {
+        return applySnapshot(commitToken(name), name, expectedStartCn, targetCn, k, stream);
+    }
+
+    @Override
+    public ApplyResult applySnapshot(CommitToken token, String name, long expectedStartCn, long targetCn, long k,
+                                     InputStream stream) {
+        if (k < 0 || k > Integer.MAX_VALUE) {
+            closeQuietly(stream);
+            return new Invalid(SNAPSHOT_INVALID);
+        }
+        BuildStart start = commitStart(token);
+        if (start == null) {
+            closeQuietly(stream);
+            return new StaleCommit();
+        }
+        Path directory = nextGenerationDirectory(name, targetCn);
+        try (InputStream input = stream) {
+            buildSnapshot(directory, input, k);
+            return commit(start, expectedStartCn, directory, targetCn, (int) k);
+        } catch (InvalidContentException e) {
+            deleteRecursively(directory);
+            return new Invalid(SNAPSHOT_INVALID);
+        } catch (IOException | SQLException | RuntimeException e) {
+            deleteRecursively(directory);
+            return new Error(STREAM_ERROR, e);
+        }
+    }
+
+    @Override
+    public ApplyResult adoptFile(CommitToken token, String name, long expectedStartCn, long targetCn, long k,
+                              InputStream stream) {
+        if (k < 0 || k > Integer.MAX_VALUE) {
+            closeQuietly(stream);
+            return new Invalid("sqlite_artifact_invalid");
+        }
+        BuildStart start = commitStart(token);
+        if (start == null) {
+            closeQuietly(stream);
+            return new StaleCommit();
+        }
+        Path directory = nextGenerationDirectory(name, targetCn);
+        Path file = directory.resolve("keys.sqlite");
+        try (InputStream input = stream) {
+            Files.createDirectories(directory);
+            Files.copy(input, file, StandardCopyOption.REPLACE_EXISTING);
+            String error = validateArtifact(file, (int) k);
+            if (error != null) {
+                deleteRecursively(directory);
+                return new Invalid(error);
+            }
+            return commit(start, expectedStartCn, directory, targetCn, (int) k);
+        } catch (IOException | SQLException | RuntimeException e) {
+            deleteRecursively(directory);
+            return new Invalid("sqlite_artifact_invalid");
+        }
+    }
+
+    @Override
+    public ApplyResult applyDeltaChain(String name, long expectedStartCn, long targetCn, List<DeltaHop> orderedHops) {
+        return applyDeltaChain(commitToken(name), name, expectedStartCn, targetCn, orderedHops);
+    }
+
+    @Override
+    public ApplyResult applyDeltaChain(CommitToken token, String name, long expectedStartCn, long targetCn,
+                                       List<DeltaHop> orderedHops) {
+        BuildStart start = commitStart(token);
+        if (start == null || start._generation == null || start._generation._state != State.VALID
+                || start._generation._path == null) {
+            closeHops(orderedHops);
+            return new Invalid(DELTA_INVALID);
+        }
+        Path directory = nextGenerationDirectory(name, targetCn);
+        Path file = directory.resolve("keys.sqlite");
+        try {
+            Files.createDirectories(directory);
+            Files.copy(start._generation._path, file, StandardCopyOption.REPLACE_EXISTING);
+            int keys = applyDelta(file, orderedHops, expectedStartCn);
+            return commit(start, expectedStartCn, directory, targetCn, keys);
+        } catch (InvalidContentException e) {
+            deleteRecursively(directory);
+            return new Invalid(DELTA_INVALID);
+        } catch (IOException | SQLException | RuntimeException e) {
+            deleteRecursively(directory);
+            return new Error(STREAM_ERROR, e);
+        } finally {
+            closeHops(orderedHops);
+        }
+    }
+
+    @Override
+    public ApplyResult setEmpty(String name, long expectedStartCn, long cn) {
+        return setEmpty(commitToken(name), name, expectedStartCn, cn);
+    }
+
+    @Override
+    public ApplyResult setEmpty(CommitToken token, String name, long expectedStartCn, long cn) {
+        BuildStart start = commitStart(token);
+        if (start == null) {
+            return new StaleCommit();
+        }
+        synchronized (_writerLock) {
+            if (!canCommit(name, start, expectedStartCn)) {
+                return new StaleCommit();
+            }
+            Generation previous = start._generation;
+            start._slot.set(Generation.empty(cn));
+            retire(previous);
+            persistState();
+            return new Committed(cn, 0);
+        }
+    }
+
+    @Override
+    public void remove(String name) {
+        synchronized (_writerLock) {
+            AtomicReference<Generation> removed = _segments.remove(name);
+            if (removed != null) {
+                retire(removed.get());
+                persistState();
+            }
+        }
+    }
+
+    @Override
+    public void markCorrupt(String name) {
+        AtomicReference<Generation> slot = _segments.get(name);
+        synchronized (_writerLock) {
+            if (slot == null) {
+                return;
+            }
+            Generation previous = slot.get();
+            long cn = previous == null ? -1 : previous._cn;
+            slot.set(new Generation(State.CORRUPT, cn, null, 0, previous == null ? 0 : previous._build,
+                    previous == null ? ENGINE_VERSION : previous._engineVersion));
+            retire(previous);
+            persistState();
+        }
+    }
+
+    String version() {
+        return ENGINE_VERSION;
+    }
+
+    @Override
+    public boolean preferSqliteArtifact() {
+        return _preferSqliteArtifact;
+    }
+
+    private boolean ensureInitialized() {
+        synchronized (_writerLock) {
+            if (_closed) {
+                return false;
+            }
+            if (_initialized) {
+                return true;
+            }
+            if (_closed) {
+                return false;
+            }
+            try {
+                Grant grant = _tokens.current();
+                if (!_root.initializeAfterAuth(grant.envId(), SplitClientConfig.splitSdkVersion, _clock)) {
+                    return false;
+                }
+                loadState();
+                _initialized = true;
+                return true;
+            } catch (IOException | RuntimeException e) {
+                LOG.warn("Unable to initialize large-segment SQLite storage", e);
+                return false;
+            }
+        }
+    }
+
+    private void loadState() throws IOException {
+        LocalLargeSegmentStorageRoot.State state = _root.readState(_clock);
+        _stateSeq = state.seq;
+        for (Map.Entry<String, LocalLargeSegmentStorageRoot.SegmentState> entry : state.segments.entrySet()) {
+            LocalLargeSegmentStorageRoot.SegmentState saved = entry.getValue();
+            if (saved.store == null || saved.store.build < 0) {
+                continue;
+            }
+            if (saved.store.build >= _buildCounter.get()) {
+                _buildCounter.set(saved.store.build);
+            }
+            if (saved.cn >= 0 && saved.keys > 0) {
+                Path file = generationDirectory(entry.getKey(), saved.cn, saved.store.build).resolve("keys.sqlite");
+                if (Files.exists(file)) {
+                    _segments.put(entry.getKey(), new AtomicReference<>(new Generation(State.VALID, saved.cn, file,
+                            (int) saved.keys, saved.store.build, saved.store.engineVersion)));
+                }
+            } else if (saved.cn >= 0) {
+                _segments.put(entry.getKey(), new AtomicReference<>(Generation.empty(saved.cn)));
+            }
+        }
+    }
+
+    private BuildStart commitStart(CommitToken token) {
+        if (!(token instanceof SqliteCommitToken)) {
+            return null;
+        }
+        SqliteCommitToken sqliteToken = (SqliteCommitToken) token;
+        return new BuildStart(sqliteToken._name, sqliteToken._slot, sqliteToken._generation);
+    }
+
+    private boolean canCommit(String name, BuildStart start, long expectedStartCn) {
+        return _segments.get(name) == start._slot && start._slot.get() == start._generation
+                && changeNumber(start._generation) == expectedStartCn;
+    }
+
+    private ApplyResult commit(BuildStart start, long expectedStartCn, Path directory, long targetCn, int keys) {
+        synchronized (_writerLock) {
+            if (!canCommit(start._name, start, expectedStartCn)) {
+                deleteRecursively(directory);
+                return new StaleCommit();
+            }
+            Generation previous = start._generation;
+            long build = buildFromDirectory(directory);
+            start._slot.set(new Generation(State.VALID, targetCn, directory.resolve("keys.sqlite"), keys, build,
+                    ENGINE_VERSION));
+            retire(previous);
+            persistState();
+            return new Committed(targetCn, keys);
+        }
+    }
+
+    private long buildFromDirectory(Path directory) {
+        String name = directory.getFileName().toString();
+        int separator = name.lastIndexOf('-');
+        return Long.parseLong(name.substring(separator + 1));
+    }
+
+    private void buildSnapshot(Path directory, InputStream input, long expectedKeys)
+            throws IOException, SQLException, InvalidContentException {
+        Files.createDirectories(directory);
+        Path file = directory.resolve("keys.sqlite");
+        long count = 0;
+        try (Connection connection = DriverManager.getConnection(writeUrl(file));
+             Statement statement = connection.createStatement()) {
+            statement.execute("PRAGMA page_size = " + PAGE_SIZE);
+            statement.execute("PRAGMA application_id = " + APPLICATION_ID);
+            statement.execute("PRAGMA user_version = " + USER_VERSION);
+            statement.execute("PRAGMA journal_mode = OFF");
+            statement.execute("PRAGMA synchronous = OFF");
+            statement.execute("CREATE TABLE keys (key TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID");
+            connection.setAutoCommit(false);
+            try (PreparedStatement insert = connection.prepareStatement("INSERT INTO keys (key) VALUES (?)")) {
+                byte[] previous = null;
+                while (true) {
+                    byte[] key = readKey(input);
+                    if (key == null) {
+                        break;
+                    }
+                    if (previous != null && compareUnsigned(previous, key) >= 0) {
+                        throw new InvalidContentException();
+                    }
+                    insert.setString(1, decodeKey(key));
+                    insert.addBatch();
+                    previous = key;
+                    count++;
+                    if (count > expectedKeys) {
+                        throw new InvalidContentException();
+                    }
+                }
+                if (count != expectedKeys) {
+                    throw new InvalidContentException();
+                }
+                insert.executeBatch();
+                connection.commit();
+            }
+        }
+        String error = validateArtifact(file, (int) expectedKeys);
+        if (error != null) {
+            throw new InvalidContentException();
+        }
+    }
+
+    private int applyDelta(Path file, List<DeltaHop> hops, long expectedStartCn) throws SQLException, IOException, InvalidContentException {
+        long expected = expectedStartCn;
+        try (Connection connection = DriverManager.getConnection(writeUrl(file));
+             Statement statement = connection.createStatement();
+             PreparedStatement insert = connection.prepareStatement("INSERT OR IGNORE INTO keys (key) VALUES (?)");
+             PreparedStatement delete = connection.prepareStatement("DELETE FROM keys WHERE key = ?")) {
+            statement.execute("PRAGMA journal_mode = OFF");
+            statement.execute("PRAGMA synchronous = OFF");
+            for (DeltaHop hop : hops) {
+                if (expected >= 0 && hop.sc() != expected) {
+                    throw new InvalidContentException();
+                }
+                connection.setAutoCommit(false);
+                byte[] previous = null;
+                while (true) {
+                    byte[] operation = readKey(hop.stream());
+                    if (operation == null) {
+                        break;
+                    }
+                    if (operation.length < 2 || (operation[0] != '+' && operation[0] != '-')) {
+                        throw new InvalidContentException();
+                    }
+                    byte[] key = Arrays.copyOfRange(operation, 1, operation.length);
+                    if (key.length == 0 || previous != null && compareUnsigned(previous, key) >= 0) {
+                        throw new InvalidContentException();
+                    }
+                    String decoded = decodeKey(key);
+                    if (operation[0] == '+') {
+                        insert.setString(1, decoded);
+                        insert.addBatch();
+                    } else {
+                        delete.setString(1, decoded);
+                        delete.addBatch();
+                    }
+                    previous = key;
+                }
+                insert.executeBatch();
+                delete.executeBatch();
+                connection.commit();
+                expected = hop.tc();
+            }
+            return (int) statement.executeQuery("SELECT COUNT(*) FROM keys").getLong(1);
+        }
+    }
+
+    private String validateArtifact(Path file, int expectedKeys) throws IOException, SQLException {
+        byte[] header = new byte[100];
+        try (InputStream input = Files.newInputStream(file)) {
+            try {
+                new DataInputStream(input).readFully(header);
+            } catch (EOFException e) {
+                return "sqlite_header";
+            }
+            if (!Arrays.equals(Arrays.copyOf(header, SQLITE_HEADER.length), SQLITE_HEADER)) {
+                return "sqlite_header";
+            }
+            if (header[18] == 2 || header[19] == 2) {
+                return "sqlite_journal_mode";
+            }
+        }
+        try (Connection connection = DriverManager.getConnection(readUrl(file));
+             Statement statement = connection.createStatement()) {
+            if (statement.executeQuery("PRAGMA application_id").getInt(1) != APPLICATION_ID) {
+                return "sqlite_application_id";
+            }
+            if (statement.executeQuery("PRAGMA user_version").getInt(1) != USER_VERSION) {
+                return "sqlite_user_version";
+            }
+            if ("wal".equalsIgnoreCase(statement.executeQuery("PRAGMA journal_mode").getString(1))) {
+                return "sqlite_journal_mode";
+            }
+            if (requiresFullCheck()) {
+                String quickCheck = statement.executeQuery("PRAGMA quick_check").getString(1);
+                if (!"ok".equalsIgnoreCase(quickCheck)) {
+                    return "sqlite_quick_check";
+                }
+                if (expectedKeys >= 0 && statement.executeQuery("SELECT COUNT(*) FROM keys").getLong(1) != expectedKeys) {
+                    return "sqlite_key_count";
+                }
+            }
+            return null;
+        }
+    }
+
+    private boolean requiresFullCheck() {
+        return "full".equals(_verification) || _buildCounter.get() % _fullCheckInterval == 0;
+    }
+
+    private Path nextGenerationDirectory(String name, long targetCn) {
+        long build = _buildCounter.incrementAndGet();
+        return generationDirectory(name, targetCn, build);
+    }
+
+    private Path generationDirectory(String name, long cn, long build) {
+        return _root.path().resolve("segments").resolve(LocalLargeSegmentStorageRoot.segmentDirectoryName(name))
+                .resolve(LocalLargeSegmentStorageRoot.generationDirectoryName(cn, build));
+    }
+
+    private void persistState() {
+        Map<String, LocalLargeSegmentStorageRoot.SegmentState> segments = new HashMap<>();
+        String timestamp = Instant.now(_clock).toString();
+        for (Map.Entry<String, AtomicReference<Generation>> entry : _segments.entrySet()) {
+            Generation generation = entry.getValue().get();
+            if (generation == null) {
+                continue;
+            }
+            LocalLargeSegmentStorageRoot.StoreState store = new LocalLargeSegmentStorageRoot.StoreState(
+                    ENGINE, generation._engineVersion, generation._build);
+            segments.put(entry.getKey(), new LocalLargeSegmentStorageRoot.SegmentState(
+                    generation._cn, generation._keyCount, store, timestamp, timestamp));
+        }
+        try {
+            _root.writeState(new LocalLargeSegmentStorageRoot.State(++_stateSeq, timestamp, segments), _clock);
+        } catch (IOException | RuntimeException e) {
+            LOG.warn("Unable to persist large-segment SQLite state", e);
+        }
+    }
+
+    private AtomicReference<Generation> slot(String name) {
+        AtomicReference<Generation> slot = _segments.get(name);
+        if (slot != null) {
+            return slot;
+        }
+        AtomicReference<Generation> created = new AtomicReference<>();
+        AtomicReference<Generation> existing = _segments.putIfAbsent(name, created);
+        return existing == null ? created : existing;
+    }
+
+    private void retire(Generation generation) {
+        if (generation != null) {
+            generation.retire();
+        }
+    }
+
+    @Override
+    public void close() {
+        synchronized (_writerLock) {
+            _closed = true;
+            for (AtomicReference<Generation> slot : _segments.values()) {
+                retire(slot.get());
+            }
+            _segments.clear();
+        }
+    }
+
+    private static long changeNumber(Generation generation) {
+        return generation == null || (generation._state != State.VALID && generation._state != State.EMPTY)
+                ? -1 : generation._cn;
+    }
+
+    private static String writeUrl(Path file) {
+        return "jdbc:sqlite:" + file.toUri();
+    }
+
+    private static String readUrl(Path file) {
+        return "jdbc:sqlite:" + file.toUri() + "?immutable=1&mode=ro";
+    }
+
+    private static byte[] readKey(InputStream input) throws IOException, InvalidContentException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        while (true) {
+            int next = input.read();
+            if (next < 0) {
+                if (buffer.size() == 0) {
+                    return null;
+                }
+                break;
+            }
+            if (next == '\n') {
+                break;
+            }
+            if (next == '\r') {
+                throw new InvalidContentException();
+            }
+            buffer.write(next);
+            if (buffer.size() > MAX_KEY_BYTES + 1) {
+                throw new InvalidContentException();
+            }
+        }
+        byte[] key = buffer.toByteArray();
+        if (key.length == 0 || key.length > MAX_KEY_BYTES) {
+            throw new InvalidContentException();
+        }
+        return key;
+    }
+
+    private static String decodeKey(byte[] key) throws InvalidContentException {
+        try {
+            return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(key)).toString();
+        } catch (CharacterCodingException e) {
+            throw new InvalidContentException();
+        }
+    }
+
+    private static int compareUnsigned(byte[] left, byte[] right) {
+        int common = Math.min(left.length, right.length);
+        for (int i = 0; i < common; i++) {
+            int a = left[i] & 0xff;
+            int b = right[i] & 0xff;
+            if (a != b) {
+                return a < b ? -1 : 1;
+            }
+        }
+        return Integer.compare(left.length, right.length);
+    }
+
+    private static void closeHops(List<DeltaHop> hops) {
+        if (hops != null) {
+            for (DeltaHop hop : hops) {
+                closeQuietly(hop.stream());
+            }
+        }
+    }
+
+    private static void closeQuietly(InputStream input) {
+        if (input != null) {
+            try {
+                input.close();
+            } catch (IOException ignored) {
+                // Best-effort cleanup.
+            }
+        }
+    }
+
+    private static void deleteRecursively(Path directory) {
+        if (directory == null || !Files.exists(directory)) {
+            return;
+        }
+        try (java.util.stream.Stream<Path> stream = Files.walk(directory)) {
+            stream.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                    // Best-effort cleanup.
+                }
+            });
+        } catch (IOException ignored) {
+            // Best-effort cleanup.
+        }
+    }
+
+    private static final class SqliteCommitToken implements CommitToken {
+        private final AtomicReference<Generation> _slot;
+        private final Generation _generation;
+        private final String _name;
+
+        private SqliteCommitToken(String name, AtomicReference<Generation> slot, Generation generation) {
+            _name = name;
+            _slot = slot;
+            _generation = generation;
+        }
+    }
+
+    private static final class BuildStart {
+        private final AtomicReference<Generation> _slot;
+        private final Generation _generation;
+        private final String _name;
+
+        private BuildStart(String name, AtomicReference<Generation> slot, Generation generation) {
+            _name = name;
+            _slot = slot;
+            _generation = generation;
+        }
+    }
+
+    private static final class Generation {
+        private final State _state;
+        private final long _cn;
+        private final Path _path;
+        private final int _keyCount;
+        private final long _build;
+        private final String _engineVersion;
+        private ReadPool _pool;
+        private int _readers;
+        private boolean _retired;
+
+        private Generation(State state, long cn, Path path, int keyCount, long build, String engineVersion) {
+            _state = state;
+            _cn = cn;
+            _path = path;
+            _keyCount = keyCount;
+            _build = build;
+            _engineVersion = engineVersion;
+        }
+
+        private static Generation empty(long cn) {
+            return new Generation(State.EMPTY, cn, null, 0, 0, ENGINE_VERSION);
+        }
+
+        private synchronized ReadPool beginRead() throws SQLException {
+            if (_retired) {
+                return null;
+            }
+            if (_pool == null) {
+                _pool = new ReadPool(_path);
+            }
+            _readers++;
+            return _pool;
+        }
+
+        private synchronized void endRead() {
+            _readers--;
+            if (_readers == 0 && _retired) {
+                _pool.close();
+            }
+        }
+
+        private synchronized void retire() {
+            _retired = true;
+            if (_readers == 0 && _pool != null) {
+                _pool.close();
+            }
+        }
+    }
+
+    private static final class ReadPool {
+        private final List<PooledConnection> _connections = new ArrayList<>();
+        private final AtomicInteger _next = new AtomicInteger();
+
+        private ReadPool(Path file) throws SQLException {
+            for (int i = 0; i < READER_POOL_SIZE; i++) {
+                _connections.add(new PooledConnection(readUrl(file)));
+            }
+        }
+
+        private boolean contains(String key) throws SQLException {
+            PooledConnection connection = _connections.get(_next.getAndIncrement() % _connections.size());
+            return connection.contains(key);
+        }
+
+        private synchronized void close() {
+            for (PooledConnection connection : _connections) {
+                connection.close();
+            }
+        }
+    }
+
+    private static final class PooledConnection {
+        private final Connection _connection;
+        private final PreparedStatement _lookup;
+
+        private PooledConnection(String url) throws SQLException {
+            _connection = DriverManager.getConnection(url);
+            _lookup = _connection.prepareStatement("SELECT 1 FROM keys WHERE key = ?");
+        }
+
+        private synchronized boolean contains(String key) throws SQLException {
+            _lookup.setString(1, key);
+            try (ResultSet result = _lookup.executeQuery()) {
+                return result.next();
+            }
+        }
+
+        private synchronized void close() {
+            try {
+                _lookup.close();
+            } catch (SQLException ignored) {
+                // Best-effort cleanup.
+            }
+            try {
+                _connection.close();
+            } catch (SQLException ignored) {
+                // Best-effort cleanup.
+            }
+        }
+    }
+
+    private static final class InvalidContentException extends Exception {
+        private static final long serialVersionUID = 1L;
+    }
+}

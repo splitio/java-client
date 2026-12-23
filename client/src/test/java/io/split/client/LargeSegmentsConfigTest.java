@@ -16,6 +16,9 @@ public class LargeSegmentsConfigTest {
         Assert.assertEquals(5_000_000L, config.memoryMaxKeys());
         Assert.assertEquals(2, config.maxConcurrentSyncs());
         Assert.assertEquals(5, config.maxConcurrentFetches());
+        Assert.assertEquals("quick", config.verification());
+        Assert.assertEquals(10, config.fullCheckInterval());
+        Assert.assertTrue(config.preferSqliteArtifact());
     }
 
     // CFG-002
@@ -28,6 +31,9 @@ public class LargeSegmentsConfigTest {
                 .memoryMaxKeys(1000L)
                 .maxConcurrentSyncs(3)
                 .maxConcurrentFetches(7)
+                .verification("full")
+                .fullCheckInterval(2)
+                .preferSqliteArtifact(false)
                 .build();
 
         Assert.assertFalse(config.enabled());
@@ -36,18 +42,49 @@ public class LargeSegmentsConfigTest {
         Assert.assertEquals(1000L, config.memoryMaxKeys());
         Assert.assertEquals(3, config.maxConcurrentSyncs());
         Assert.assertEquals(7, config.maxConcurrentFetches());
+        Assert.assertEquals("full", config.verification());
+        Assert.assertEquals(2, config.fullCheckInterval());
+        Assert.assertFalse(config.preferSqliteArtifact());
     }
 
-    // CFG-003: anything but exactly "memory" is a config error, with no fallback to memory.
+    // CFG-003: anything but exactly memory or sqlite is a config error, with no fallback to memory.
     @Test
     public void unsupportedEngineFailsBuild() {
-        for (String engine : new String[]{"sqlite", "lmdb", "", "Memory", " memory"}) {
+        for (String engine : new String[]{"lmdb", "", "Memory", " memory"}) {
             try {
                 LargeSegmentsConfig.builder().engine(engine).build();
                 Assert.fail("expected IllegalArgumentException for engine '" + engine + "'");
             } catch (IllegalArgumentException expected) {
                 Assert.assertTrue(expected.getMessage().contains("engine"));
             }
+        }
+    }
+
+    /** Verifies SQLite configuration and validation. */
+    @Test
+    public void sqliteRequiresStoragePathAndValidVerification() {
+        LargeSegmentsConfig config = LargeSegmentsConfig.builder()
+                .engine(LargeSegmentsConfig.ENGINE_SQLITE)
+                .storagePath("/tmp/large-segments")
+                .build();
+        Assert.assertEquals(LargeSegmentsConfig.ENGINE_SQLITE, config.engine());
+        try {
+            LargeSegmentsConfig.builder().engine(LargeSegmentsConfig.ENGINE_SQLITE).build();
+            Assert.fail("Expected sqlite without storagePath to fail");
+        } catch (IllegalArgumentException expected) {
+            Assert.assertTrue(expected.getMessage().contains("storagePath"));
+        }
+        try {
+            LargeSegmentsConfig.builder().verification("unknown").build();
+            Assert.fail("Expected invalid verification to fail");
+        } catch (IllegalArgumentException expected) {
+            Assert.assertTrue(expected.getMessage().contains("verification"));
+        }
+        try {
+            LargeSegmentsConfig.builder().fullCheckInterval(0).build();
+            Assert.fail("Expected a non-positive fullCheckInterval to fail");
+        } catch (IllegalArgumentException expected) {
+            Assert.assertTrue(expected.getMessage().contains("fullCheckInterval"));
         }
     }
 

@@ -1,6 +1,7 @@
 package io.split.client;
 
 import io.split.client.dtos.ProxyConfiguration;
+import io.split.client.largesegments.SqliteEngineAvailability;
 import io.split.engine.evaluator.EvaluationContext;
 import io.split.engine.evaluator.EvaluatorImp;
 import io.split.engine.evaluator.Labels;
@@ -120,6 +121,70 @@ public class SplitFactoryLargeSegmentTest {
                 Assert.assertNotNull(expected.getMessage());
             }
         }
+    }
+
+    /** Verifies SQLite storage is created when configured and released on destroy. */
+    @Test
+    public void sqliteEngineCreatesStorage() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("sqlite-factory");
+        SplitClientConfig config = SplitClientConfig.builder()
+                .streamingEnabled(false)
+                .largeSegments(LargeSegmentsConfig.builder()
+                        .engine(LargeSegmentsConfig.ENGINE_SQLITE)
+                        .storagePath(root.toString())
+                        .build())
+                .build();
+        Assert.assertNull(SqliteEngineAvailability.unavailableLabel());
+        SplitFactoryImpl factory = new SplitFactoryImpl(API_KEY, config);
+        try {
+            Assert.assertNotNull(field(factory, "_largeSegmentStorageRoot"));
+            Assert.assertTrue(evaluationContext(factory).getLargeSegmentStorage() instanceof SqliteLargeSegmentStorage);
+            Assert.assertNotNull(field(factory, "_largeSegmentTokenSource"));
+            Assert.assertNotNull(field(factory, "_largeSegmentHttpClient"));
+            Assert.assertNotNull(field(factory, "_largeSegmentRfdClient"));
+            Assert.assertNotNull(field(factory, "_largeSegmentSynchronizer"));
+        } finally {
+            factory.destroy();
+        }
+        LocalLargeSegmentStorageRoot reopened = LocalLargeSegmentStorageRoot.open(root);
+        Assert.assertTrue(reopened.isEnabled());
+        reopened.close();
+    }
+
+    /** Verifies a disabled SQLite root preserves the engine-missing contract. */
+    @Test
+    public void sqliteDisabledRootLeavesEngineMissing() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("sqlite-foreign");
+        Files.createDirectories(root);
+        Files.write(root.resolve("unrelated.txt"), "keep".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        SplitClientConfig config = SplitClientConfig.builder()
+                .streamingEnabled(false)
+                .largeSegments(LargeSegmentsConfig.builder()
+                        .engine(LargeSegmentsConfig.ENGINE_SQLITE)
+                        .storagePath(root.toString())
+                        .build())
+                .build();
+        SplitFactoryImpl factory = new SplitFactoryImpl(API_KEY, config);
+        try {
+            LocalLargeSegmentStorageRoot storageRoot = (LocalLargeSegmentStorageRoot) field(factory, "_largeSegmentStorageRoot");
+            Assert.assertNotNull(storageRoot);
+            Assert.assertFalse(storageRoot.isEnabled());
+            EvaluationContext evaluationContext = evaluationContext(factory);
+            Assert.assertNull(evaluationContext.getLargeSegmentStorage());
+            Assert.assertNull(field(factory, "_largeSegmentTokenSource"));
+            Assert.assertNull(field(factory, "_largeSegmentHttpClient"));
+            Assert.assertNull(field(factory, "_largeSegmentRfdClient"));
+            Assert.assertNull(field(factory, "_largeSegmentSynchronizer"));
+            try {
+                new LargeSegmentMatcher("vip").match("key", null, null, evaluationContext);
+                Assert.fail("expected LargeSegmentNotReadyException");
+            } catch (LargeSegmentNotReadyException expected) {
+                Assert.assertEquals(Labels.LS_ENGINE_MISSING, expected.getLabel());
+            }
+        } finally {
+            factory.destroy();
+        }
+        Assert.assertTrue(Files.exists(root.resolve("unrelated.txt")));
     }
 
     @Test

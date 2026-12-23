@@ -2,12 +2,14 @@ package io.split.client.largesegments;
 
 import io.split.engine.evaluator.Labels;
 
-final class SqliteEngineAvailability {
+/** Detects whether the optional SQLite JDBC driver can be loaded. */
+public final class SqliteEngineAvailability {
     private static final String JDBC_DRIVER = "org.sqlite.JDBC";
 
     private SqliteEngineAvailability() { }
 
-    static String unavailableLabel() {
+    /** Returns ls_engine_missing when the optional driver is absent or unloadable, otherwise null. */
+    public static String unavailableLabel() {
         return unavailableLabel(SqliteEngineAvailability.class.getClassLoader());
     }
 

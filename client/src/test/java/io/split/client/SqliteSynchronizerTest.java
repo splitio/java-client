@@ -1,0 +1,186 @@
+package io.split.client;
+
+import io.split.auth.Grant;
+import io.split.auth.TokenSource;
+import io.split.client.largesegments.LargeSegmentContentClient;
+import io.split.client.largesegments.LargeSegmentHttpClient;
+import io.split.client.largesegments.LargeSegmentRfdClient;
+import io.split.client.largesegments.LargeSegmentSynchronizer;
+import io.split.storages.LargeSegmentConsumerStorage;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
+import okio.Buffer;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.junit.After;
+import org.junit.Assert;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.mockito.Mockito;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+/** Verifies SQLite artifact selection in the large-segment coordinator. */
+public class SqliteSynchronizerTest {
+    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-23T00:00:00Z"), ZoneOffset.UTC);
+
+    /** Temporary coordinator storage. */
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
+
+    private MockWebServer _server;
+    private LocalLargeSegmentStorageRoot _root;
+    private SqliteLargeSegmentStorage _storage;
+    private LargeSegmentSynchronizer _synchronizer;
+
+    /** Stops the coordinator and closes storage resources. */
+    @After
+    public void close() throws Exception {
+        if (_synchronizer != null) {
+            _synchronizer.shutdown();
+        }
+        if (_storage != null) {
+            _storage.close();
+        }
+        if (_root != null) {
+            _root.close();
+        }
+        if (_server != null) {
+            _server.shutdown();
+        }
+    }
+
+    /** Verifies a valid f=3 artifact is preferred over sn. */
+    @Test
+    public void validSqliteArtifactIsPreferred() throws Exception {
+        Path sqlite = folder.newFile("valid.sqlite").toPath();
+        createValidDatabase(sqlite);
+        newFixture(true);
+        _server.enqueue(new MockResponse().setBody(definition("/sqlite-artifact")));
+        _server.enqueue(new MockResponse().setBody(new Buffer().write(Files.readAllBytes(sqlite))));
+        _server.enqueue(new MockResponse().setBody("a\n"));
+
+        _synchronizer.onDefinitionsChanged(Collections.singleton("segment"));
+
+        awaitMember();
+        Assert.assertEquals(2, _server.getRequestCount());
+        Set<String> paths = requestPaths();
+        Assert.assertTrue(paths.contains("/sqlite-artifact"));
+        Assert.assertFalse(paths.contains("/text-snapshot"));
+    }
+
+    /** Verifies an invalid artifact falls back to sn in the same sync. */
+    @Test
+    public void invalidSqliteArtifactFallsBackToTextSnapshot() throws Exception {
+        newFixture(true);
+        _server.enqueue(new MockResponse().setBody(definition("/invalid-sqlite")));
+        _server.enqueue(new MockResponse().setBody("not-a-sqlite-file"));
+        _server.enqueue(new MockResponse().setBody("a\n"));
+
+        _synchronizer.onDefinitionsChanged(Collections.singleton("segment"));
+
+        awaitMember();
+        Set<String> paths = requestPaths();
+        Assert.assertTrue(paths.contains("/invalid-sqlite"));
+        Assert.assertTrue(paths.contains("/text-snapshot"));
+    }
+
+    /** Verifies preferSqliteArtifact=false bypasses f=3 downloads. */
+    @Test
+    public void disabledArtifactPreferenceUsesTextSnapshot() throws Exception {
+        newFixture(false);
+        _server.enqueue(new MockResponse().setBody(definition("/unused-sqlite")));
+        _server.enqueue(new MockResponse().setBody("a\n"));
+
+        _synchronizer.onDefinitionsChanged(Collections.singleton("segment"));
+
+        awaitMember();
+        Set<String> paths = requestPaths();
+        Assert.assertTrue(paths.contains("/text-snapshot"));
+        Assert.assertFalse(paths.contains("/unused-sqlite"));
+    }
+
+    /** Verifies null and non-SQLite alternates are ignored. */
+    @Test
+    public void nonSqliteAlternatesAreIgnored() throws Exception {
+        newFixture(true);
+        String definition = "{\"v\":2,\"t\":\"LS_NEW_DEFINITION\",\"cn\":1,"
+                + "\"sn\":{\"u\":\"" + _server.url("/text-snapshot") + "\",\"f\":0,\"c\":0,\"k\":1},"
+                + "\"sa\":[null,{\"u\":\"" + _server.url("/unused-text-alternate")
+                + "\",\"f\":0,\"c\":0,\"k\":1}],\"dl\":[]}";
+        _server.enqueue(new MockResponse().setBody(definition));
+        _server.enqueue(new MockResponse().setBody("a\n"));
+
+        _synchronizer.onDefinitionsChanged(Collections.singleton("segment"));
+
+        awaitMember();
+        Set<String> paths = requestPaths();
+        Assert.assertTrue(paths.contains("/text-snapshot"));
+        Assert.assertFalse(paths.contains("/unused-text-alternate"));
+    }
+
+    private void newFixture(boolean preferArtifact) throws Exception {
+        _server = new MockWebServer();
+        _server.start();
+        _root = LocalLargeSegmentStorageRoot.open(folder.getRoot().toPath().resolve("storage"), "ext4");
+        TokenSource tokens = Mockito.mock(TokenSource.class);
+        Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null, "env-one"));
+        _storage = new SqliteLargeSegmentStorage(_root, tokens, CLOCK, "quick", 10, preferArtifact);
+        LargeSegmentHttpClient http = new LargeSegmentHttpClient(HttpClients.custom()
+                .disableAutomaticRetries().disableContentCompression().disableRedirectHandling().build(), tokens);
+        _synchronizer = new LargeSegmentSynchronizer(_storage,
+                new LargeSegmentRfdClient(_server.url("/").uri(), http), new LargeSegmentContentClient(http), http,
+                1, 2, 10000, Executors.defaultThreadFactory());
+    }
+
+    private String definition(String artifactPath) {
+        return "{\"v\":2,\"t\":\"LS_NEW_DEFINITION\",\"cn\":1,"
+                + "\"sn\":{\"u\":\"" + _server.url("/text-snapshot") + "\",\"f\":0,\"c\":0,\"k\":1},"
+                + "\"sa\":[{\"u\":\"" + _server.url(artifactPath) + "\",\"f\":3,\"c\":0,\"k\":1}],\"dl\":[]}";
+    }
+
+    private void awaitMember() throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!_storage.contains("segment", "a").isMember()) {
+            if (System.nanoTime() >= deadline) {
+                Assert.fail("SQLite generation was not committed");
+            }
+            Thread.sleep(10);
+        }
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.VALID,
+                _storage.contains("segment", "a").state());
+    }
+
+    private Set<String> requestPaths() throws InterruptedException {
+        Set<String> paths = new HashSet<>();
+        for (RecordedRequest request = _server.takeRequest(10, TimeUnit.MILLISECONDS);
+             request != null; request = _server.takeRequest(10, TimeUnit.MILLISECONDS)) {
+            paths.add(request.getPath());
+        }
+        return paths;
+    }
+
+    private static void createValidDatabase(Path file) throws Exception {
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file.toUri());
+             Statement statement = connection.createStatement()) {
+            statement.execute("PRAGMA page_size = 4096");
+            statement.execute("PRAGMA application_id = " + 0x464D4531);
+            statement.execute("PRAGMA user_version = 1");
+            statement.execute("CREATE TABLE keys (key TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID");
+            statement.execute("INSERT INTO keys (key) VALUES ('a')");
+        }
+    }
+}
