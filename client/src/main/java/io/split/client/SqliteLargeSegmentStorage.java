@@ -710,7 +710,9 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         java.util.List<String> indexNames = new ArrayList<>();
         try (ResultSet indexes = statement.executeQuery("PRAGMA index_list(keys)")) {
             while (indexes.next()) {
-                indexNames.add(indexes.getString("name"));
+                if ("pk".equalsIgnoreCase(indexes.getString("origin"))) {
+                    indexNames.add(indexes.getString("name"));
+                }
             }
         }
         for (String name : indexNames) {

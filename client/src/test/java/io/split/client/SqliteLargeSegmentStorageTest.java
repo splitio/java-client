@@ -531,6 +531,7 @@ public class SqliteLargeSegmentStorageTest {
         execute(database, "PRAGMA application_id = 1179469105");
         execute(database, "PRAGMA user_version = 1");
         execute(database, "CREATE TABLE keys (key TEXT NOT NULL PRIMARY KEY COLLATE NOCASE, note TEXT COLLATE BINARY) WITHOUT ROWID");
+        execute(database, "CREATE INDEX binary_key_index ON keys(key)");
 
         LargeSegmentProducerStorage.ApplyResult result = _storage.adoptFile(_storage.commitToken("segment"),
                 "segment", -1, 1, 0, Files.newInputStream(database));
