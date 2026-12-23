@@ -201,7 +201,7 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Committed);
         Assert.assertEquals(2, _storage.changeNumber("segment"));
         Assert.assertTrue(_storage.contains("segment", "a").isMember());
-        Assert.assertEquals("1", _storage.version());
+        Assert.assertEquals(org.sqlite.SQLiteJDBCLoader.getVersion(), _storage.version());
     }
 
     /** Verifies a non-SQLite header is rejected. */
@@ -356,6 +356,10 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertTrue(Files.exists(_root.path().resolve("segments")
                 .resolve(LocalLargeSegmentStorageRoot.segmentDirectoryName("segment"))
                 .resolve("7-1").resolve("keys.sqlite")));
+        Path orphan = _root.path().resolve("segments")
+                .resolve(LocalLargeSegmentStorageRoot.segmentDirectoryName("segment")).resolve("999-99");
+        Files.createDirectories(orphan);
+        Files.write(orphan.resolve("keys.sqlite"), new byte[] {1});
         _storage.close();
         _root.close();
 
@@ -365,9 +369,10 @@ public class SqliteLargeSegmentStorageTest {
                 .resolve(LocalLargeSegmentStorageRoot.segmentDirectoryName("segment"))
                 .resolve("7-1").resolve("keys.sqlite")));
         Assert.assertTrue(_storage.contains("segment", "a").isMember());
+        Assert.assertFalse(Files.exists(orphan));
         Assert.assertEquals(7, _storage.changeNumber("segment"));
         Assert.assertTrue(_storage.contains("segment", "a").isMember());
-        Assert.assertEquals("1", _storage.version());
+        Assert.assertEquals(org.sqlite.SQLiteJDBCLoader.getVersion(), _storage.version());
     }
 
     /** Verifies corrupt generations are not restored as empty or valid after restart. */
@@ -385,6 +390,65 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
                 _storage.contains("segment", "a").state());
         Assert.assertEquals(-1, _storage.changeNumber("segment"));
+    }
+
+    /** Verifies a failed metadata handoff keeps the previous database and generation live. */
+    @Test
+    public void metadataFailureKeepsPreviousGeneration() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        Path previous = onlyDatabase();
+        Files.createDirectory(_root.path().resolve("state.json.tmp"));
+
+        LargeSegmentProducerStorage.ApplyResult result = _storage.applySnapshot(
+                _storage.commitToken("segment"), "segment", 1, 2, 1, stream("b\n"));
+
+        Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Error);
+        Assert.assertEquals("state_error", ((LargeSegmentProducerStorage.Error) result).reason());
+        Assert.assertTrue(Files.exists(previous));
+        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+        Assert.assertFalse(_storage.contains("segment", "b").isMember());
+        Assert.assertEquals(previous, onlyDatabase());
+    }
+
+    /** Verifies key-count and read-pool index arithmetic at integer boundaries. */
+    @Test
+    public void numericBoundariesAreContained() throws Exception {
+        Assert.assertEquals(Integer.MAX_VALUE, SqliteLargeSegmentStorage.checkedKeyCount(Integer.MAX_VALUE));
+        try {
+            SqliteLargeSegmentStorage.checkedKeyCount((long) Integer.MAX_VALUE + 1);
+            Assert.fail("Expected an invalid key count");
+        } catch (SqliteLargeSegmentStorage.InvalidContentException expected) {
+            Assert.assertNotNull(expected);
+        }
+        Assert.assertEquals(0, SqliteLargeSegmentStorage.poolIndex(Integer.MIN_VALUE, 2));
+        Assert.assertEquals(1, SqliteLargeSegmentStorage.poolIndex(Integer.MIN_VALUE, 3));
+    }
+
+    /** Verifies full verification is also applied to delta-built databases. */
+    @Test
+    public void fullVerificationAppliesToDeltas() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.FULL, 1, true);
+        commitSnapshot("segment", -1, 1, "a");
+        Assert.assertTrue(_storage.applyDeltaChain("segment", 1, 2, Collections.singletonList(
+                new LargeSegmentProducerStorage.DeltaHop(1, 2, stream("+b\n"))))
+                instanceof LargeSegmentProducerStorage.Committed);
+        Assert.assertTrue(_storage.contains("segment", "b").isMember());
+    }
+
+    /** Verifies quick artifact validation still requires the keys table and key column. */
+    @Test
+    public void adoptFileRejectsMissingKeysSchema() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        Path database = folder.newFile("missing-schema.sqlite").toPath();
+        execute(database, "PRAGMA application_id = 1179469105");
+        execute(database, "PRAGMA user_version = 1");
+        execute(database, "CREATE TABLE other (value TEXT)");
+
+        LargeSegmentProducerStorage.ApplyResult result = _storage.adoptFile(_storage.commitToken("segment"),
+                "segment", -1, 1, 0, Files.newInputStream(database));
+
+        assertInvalid(result, "sqlite_schema");
     }
 
     /** Runs the optional 1M-key smoke benchmark when explicitly enabled. */

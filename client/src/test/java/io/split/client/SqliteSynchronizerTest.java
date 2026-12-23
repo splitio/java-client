@@ -98,6 +98,24 @@ public class SqliteSynchronizerTest {
         Assert.assertTrue(paths.contains("/text-snapshot"));
     }
 
+    /** Verifies a metadata-valid artifact without the keys schema falls back to text. */
+    @Test
+    public void missingKeysSchemaFallsBackToTextSnapshot() throws Exception {
+        Path sqlite = folder.newFile("missing-schema.sqlite").toPath();
+        createMissingSchemaDatabase(sqlite);
+        newFixture(true);
+        _server.enqueue(new MockResponse().setBody(definition("/missing-schema")));
+        _server.enqueue(new MockResponse().setBody(new Buffer().write(Files.readAllBytes(sqlite))));
+        _server.enqueue(new MockResponse().setBody("a\n"));
+
+        _synchronizer.onDefinitionsChanged(Collections.singleton("segment"));
+
+        awaitMember();
+        Set<String> paths = requestPaths();
+        Assert.assertTrue(paths.contains("/missing-schema"));
+        Assert.assertTrue(paths.contains("/text-snapshot"));
+    }
+
     /** Verifies preferSqliteArtifact=false bypasses f=3 downloads. */
     @Test
     public void disabledArtifactPreferenceUsesTextSnapshot() throws Exception {
@@ -181,6 +199,15 @@ public class SqliteSynchronizerTest {
             statement.execute("PRAGMA user_version = 1");
             statement.execute("CREATE TABLE keys (key TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID");
             statement.execute("INSERT INTO keys (key) VALUES ('a')");
+        }
+    }
+
+    private static void createMissingSchemaDatabase(Path file) throws Exception {
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file.toUri());
+             Statement statement = connection.createStatement()) {
+            statement.execute("PRAGMA application_id = " + 0x464D4531);
+            statement.execute("PRAGMA user_version = 1");
+            statement.execute("CREATE TABLE other (value TEXT)");
         }
     }
 }

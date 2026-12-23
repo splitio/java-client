@@ -597,7 +597,7 @@ public final class LargeSegmentSynchronizer {
                 }
                 LargeSegmentContentResult result = _contentClient.download(candidate,
                         () -> !isRunCurrent(slot, state._generation));
-                String fallbackReason = result.getClass().getSimpleName();
+                String fallbackReason = contentDiagnostics(result);
                 if (result instanceof LargeSegmentContentResult.Success) {
                     InputStream stream = ((LargeSegmentContentResult.Success) result).decompressingStream();
                     if (!isRunCurrent(slot, state._generation)) {
@@ -607,10 +607,12 @@ public final class LargeSegmentSynchronizer {
                     LargeSegmentProducerStorage.ApplyResult adopted =
                             ((SqliteArtifactStorage) _storage).adoptFile(state._commitToken, slot._name,
                                     state._startCn, definition.changeNumber, candidate.keyCount, stream);
-                    if (!(adopted instanceof LargeSegmentProducerStorage.Invalid)) {
+                    if (adopted instanceof LargeSegmentProducerStorage.Invalid
+                            || adopted instanceof LargeSegmentProducerStorage.Error) {
+                        fallbackReason = applyDiagnostics(adopted);
+                    } else {
                         return fromSnapshotApplyResult(slot, adopted);
                     }
-                    fallbackReason = ((LargeSegmentProducerStorage.Invalid) adopted).reason();
                 }
                 if (!isRunCurrent(slot, state._generation)) {
                     return Outcome.success();
@@ -667,13 +669,50 @@ public final class LargeSegmentSynchronizer {
                 return Outcome.success();
             }
             applied = true;
-            return fromApplyResult(slot,
-                    _storage.applyDeltaChain(state._commitToken, slot._name, state._startCn, targetCn, hops));
+            LargeSegmentProducerStorage.ApplyResult applyResult = _storage.applyDeltaChain(
+                    state._commitToken, slot._name, state._startCn, targetCn, hops);
+            if (applyResult instanceof LargeSegmentProducerStorage.Invalid
+                    || applyResult instanceof LargeSegmentProducerStorage.Error) {
+                LOG.debug("Large segment {} delta could not be applied ({}); snapshot fallback remains available",
+                        slot._name, applyDiagnostics(applyResult));
+            }
+            return fromApplyResult(slot, applyResult);
         } finally {
             if (!applied) {
                 closeHops(slot._name, hops);
             }
         }
+    }
+
+    private static String applyDiagnostics(LargeSegmentProducerStorage.ApplyResult result) {
+        if (result instanceof LargeSegmentProducerStorage.Invalid) {
+            return ((LargeSegmentProducerStorage.Invalid) result).reason();
+        }
+        if (result instanceof LargeSegmentProducerStorage.Error) {
+            LargeSegmentProducerStorage.Error error = (LargeSegmentProducerStorage.Error) result;
+            return error.reason() + ",cause=" + causeType(error.cause());
+        }
+        return result.getClass().getSimpleName();
+    }
+
+    private static String contentDiagnostics(LargeSegmentContentResult result) {
+        if (result instanceof LargeSegmentContentResult.Failure) {
+            LargeSegmentContentResult.Failure failure = (LargeSegmentContentResult.Failure) result;
+            return failure.reason() + ",status=" + failure.statusCode() + ",cause=" + causeType(failure.cause());
+        }
+        if (result instanceof LargeSegmentContentResult.RetryableError) {
+            LargeSegmentContentResult.RetryableError error = (LargeSegmentContentResult.RetryableError) result;
+            return error.reason() + ",status=" + error.statusCode() + ",cause=" + causeType(error.cause());
+        }
+        if (result instanceof LargeSegmentContentResult.CapacityExceeded) {
+            LargeSegmentContentResult.CapacityExceeded exceeded = (LargeSegmentContentResult.CapacityExceeded) result;
+            return "capacity_exceeded,size=" + exceeded.size() + ",limit=" + exceeded.limit();
+        }
+        return result.getClass().getSimpleName();
+    }
+
+    private static String causeType(Throwable cause) {
+        return cause == null ? "none" : cause.getClass().getSimpleName();
     }
 
     private Outcome fromApplyResult(Slot slot, LargeSegmentProducerStorage.ApplyResult result) {

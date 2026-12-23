@@ -45,8 +45,10 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         SqliteArtifactStorage, AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(SqliteLargeSegmentStorage.class);
     private static final String ENGINE = "sqlite";
-    private static final String ENGINE_VERSION = "1";
+    /** SQLite JDBC driver version, persisted separately from the database schema version. */
+    private static final String ENGINE_VERSION = org.sqlite.SQLiteJDBCLoader.getVersion();
     private static final int APPLICATION_ID = 0x464D4531;
+    /** Database schema version. */
     private static final int USER_VERSION = 1;
     private static final int PAGE_SIZE = 4096;
     private static final int MAX_KEY_BYTES = 250;
@@ -108,8 +110,9 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 }
             } catch (SQLException | RuntimeException e) {
                 LOG.warn("Large segment {} SQLite lookup failed", name, e);
-                markCorrupt(name);
-                return new LookupResult(State.CORRUPT, generation._cn, false);
+                if (markCorrupt(name, generation)) {
+                    return new LookupResult(State.CORRUPT, generation._cn, false);
+                }
             }
         }
     }
@@ -166,12 +169,12 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     public ApplyResult applySnapshot(CommitToken token, String name, long expectedStartCn, long targetCn, long k,
                                      InputStream stream) {
         if (k < 0 || k > Integer.MAX_VALUE) {
-            closeQuietly(stream);
+            closeQuietly(name, stream);
             return new Invalid(SNAPSHOT_INVALID);
         }
         BuildStart start = commitStart(token);
         if (start == null || !canCommit(name, start, expectedStartCn)) {
-            closeQuietly(stream);
+            closeQuietly(name, stream);
             return new StaleCommit();
         }
         Path directory = nextGenerationDirectory(name, targetCn);
@@ -180,7 +183,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             return commit(start, expectedStartCn, directory, targetCn, (int) k);
         } catch (InvalidContentException e) {
             deleteRecursively(directory);
-            return new Invalid(SNAPSHOT_INVALID);
+            return new Invalid(e.reason() == null ? SNAPSHOT_INVALID : e.reason());
         } catch (IOException | SQLException | RuntimeException e) {
             deleteRecursively(directory);
             return new Error(STREAM_ERROR, e);
@@ -191,12 +194,12 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     public ApplyResult adoptFile(CommitToken token, String name, long expectedStartCn, long targetCn, long k,
                               InputStream stream) {
         if (k < 0 || k > Integer.MAX_VALUE) {
-            closeQuietly(stream);
+            closeQuietly(name, stream);
             return new Invalid("sqlite_artifact_invalid");
         }
         BuildStart start = commitStart(token);
         if (start == null || !canCommit(name, start, expectedStartCn)) {
-            closeQuietly(stream);
+            closeQuietly(name, stream);
             return new StaleCommit();
         }
         Path directory = nextGenerationDirectory(name, targetCn);
@@ -212,7 +215,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             return commit(start, expectedStartCn, directory, targetCn, (int) k);
         } catch (IOException | SQLException | RuntimeException e) {
             deleteRecursively(directory);
-            return new Invalid("sqlite_artifact_invalid");
+            return new Error(STREAM_ERROR, e);
         }
     }
 
@@ -227,11 +230,11 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         BuildStart start = commitStart(token);
         if (start == null || start._generation == null || start._generation._state != State.VALID
                 || start._generation._path == null) {
-            closeHops(orderedHops);
+            closeHops(name, orderedHops);
             return new Invalid(DELTA_INVALID);
         }
         if (!canCommit(name, start, expectedStartCn)) {
-            closeHops(orderedHops);
+            closeHops(name, orderedHops);
             return new StaleCommit();
         }
         Path directory = nextGenerationDirectory(name, targetCn);
@@ -240,15 +243,20 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             Files.createDirectories(directory);
             Files.copy(start._generation._path, file, StandardCopyOption.REPLACE_EXISTING);
             int keys = applyDelta(file, orderedHops, expectedStartCn);
+            String error = validateArtifact(file, keys);
+            if (error != null) {
+                deleteRecursively(directory);
+                return new Invalid(error);
+            }
             return commit(start, expectedStartCn, directory, targetCn, keys);
         } catch (InvalidContentException e) {
             deleteRecursively(directory);
-            return new Invalid(DELTA_INVALID);
+            return new Invalid(e.reason() == null ? DELTA_INVALID : e.reason());
         } catch (IOException | SQLException | RuntimeException e) {
             deleteRecursively(directory);
             return new Error(STREAM_ERROR, e);
         } finally {
-            closeHops(orderedHops);
+            closeHops(name, orderedHops);
         }
     }
 
@@ -269,8 +277,11 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             }
             Generation previous = start._generation;
             start._slot.set(Generation.empty(cn));
+            if (!persistState()) {
+                start._slot.set(previous);
+                return new Error("state_error", null);
+            }
             retire(previous);
-            persistState();
             return new Committed(cn, 0);
         }
     }
@@ -280,25 +291,39 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         synchronized (_writerLock) {
             AtomicReference<Generation> removed = _segments.remove(name);
             if (removed != null) {
+                if (!persistState()) {
+                    _segments.put(name, removed);
+                    return;
+                }
                 retire(removed.get());
-                persistState();
             }
         }
     }
 
     @Override
     public void markCorrupt(String name) {
+        markCorrupt(name, null);
+    }
+
+    private boolean markCorrupt(String name, Generation expected) {
         AtomicReference<Generation> slot = _segments.get(name);
         synchronized (_writerLock) {
             if (slot == null) {
-                return;
+                return false;
             }
             Generation previous = slot.get();
+            if (expected != null && previous != expected) {
+                return false;
+            }
             long cn = previous == null ? -1 : previous._cn;
             slot.set(new Generation(State.CORRUPT, cn, null, 0, previous == null ? 0 : previous._build,
                     previous == null ? ENGINE_VERSION : previous._engineVersion));
-            retire(previous);
-            persistState();
+            if (persistState()) {
+                retire(previous);
+            } else {
+                slot.set(previous);
+            }
+            return true;
         }
     }
 
@@ -353,6 +378,9 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             if (saved.store.build >= _buildCounter.get()) {
                 _buildCounter.set(saved.store.build);
             }
+            if (saved.keys > Integer.MAX_VALUE) {
+                continue;
+            }
             if (saved.cn >= 0 && saved.keys > 0) {
                 Path file = generationDirectory(entry.getKey(), saved.cn, saved.store.build).resolve("keys.sqlite");
                 if (Files.exists(file)) {
@@ -361,6 +389,33 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 }
             } else if (saved.cn >= 0) {
                 _segments.put(entry.getKey(), new AtomicReference<>(Generation.empty(saved.cn)));
+            }
+        }
+        sweepOrphanGenerations();
+    }
+
+    private void sweepOrphanGenerations() throws IOException {
+        Path segmentsRoot = _root.path().resolve("segments");
+        if (!Files.isDirectory(segmentsRoot)) {
+            return;
+        }
+        Set<Path> active = new HashSet<>();
+        for (AtomicReference<Generation> slot : _segments.values()) {
+            Generation generation = slot.get();
+            if (generation != null && generation._path != null) {
+                active.add(generation._path.getParent());
+            }
+        }
+        try (java.util.stream.Stream<Path> segmentDirectories = Files.list(segmentsRoot)) {
+            for (Path segmentDirectory : (Iterable<Path>) segmentDirectories::iterator) {
+                if (!Files.isDirectory(segmentDirectory)) {
+                    continue;
+                }
+                try (java.util.stream.Stream<Path> generations = Files.list(segmentDirectory)) {
+                    generations.filter(Files::isDirectory)
+                            .filter(path -> !active.contains(path))
+                            .forEach(SqliteLargeSegmentStorage::deleteRecursively);
+                }
             }
         }
     }
@@ -388,8 +443,12 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             long build = buildFromDirectory(directory);
             start._slot.set(new Generation(State.VALID, targetCn, directory.resolve("keys.sqlite"), keys, build,
                     ENGINE_VERSION));
+            if (!persistState()) {
+                start._slot.set(previous);
+                deleteRecursively(directory);
+                return new Error("state_error", null);
+            }
             retire(previous);
-            persistState();
             return new Committed(targetCn, keys);
         }
     }
@@ -441,7 +500,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         }
         String error = validateArtifact(file, (int) expectedKeys);
         if (error != null) {
-            throw new InvalidContentException();
+            throw new InvalidContentException(error);
         }
     }
 
@@ -486,7 +545,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 connection.commit();
                 expected = hop.tc();
             }
-            return (int) statement.executeQuery("SELECT COUNT(*) FROM keys").getLong(1);
+            return checkedKeyCount(statement.executeQuery("SELECT COUNT(*) FROM keys").getLong(1));
         }
     }
 
@@ -512,6 +571,9 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             }
             if (statement.executeQuery("PRAGMA user_version").getInt(1) != USER_VERSION) {
                 return "sqlite_user_version";
+            }
+            if (!hasKeysSchema(statement)) {
+                return "sqlite_schema";
             }
             if ("wal".equalsIgnoreCase(statement.executeQuery("PRAGMA journal_mode").getString(1))) {
                 return "sqlite_journal_mode";
@@ -543,7 +605,24 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 .resolve(LocalLargeSegmentStorageRoot.generationDirectoryName(cn, build));
     }
 
-    private void persistState() {
+    private boolean hasKeysSchema(Statement statement) throws SQLException {
+        try (ResultSet table = statement.executeQuery(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'keys'")) {
+            if (!table.next()) {
+                return false;
+            }
+        }
+        try (ResultSet columns = statement.executeQuery("PRAGMA table_info(keys)")) {
+            while (columns.next()) {
+                if ("key".equals(columns.getString("name"))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    private boolean persistState() {
         Map<String, LocalLargeSegmentStorageRoot.SegmentState> segments = new HashMap<>();
         String timestamp = Instant.now(_clock).toString();
         for (Map.Entry<String, AtomicReference<Generation>> entry : _segments.entrySet()) {
@@ -558,8 +637,10 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         }
         try {
             _root.writeState(new LocalLargeSegmentStorageRoot.State(++_stateSeq, timestamp, segments), _clock);
+            return true;
         } catch (IOException | RuntimeException e) {
             LOG.warn("Unable to persist large-segment SQLite state", e);
+            return false;
         }
     }
 
@@ -655,20 +736,40 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         return Integer.compare(left.length, right.length);
     }
 
-    private static void closeHops(List<DeltaHop> hops) {
+    static int checkedKeyCount(long count) throws InvalidContentException {
+        if (count < 0 || count > Integer.MAX_VALUE) {
+            throw new InvalidContentException("sqlite_key_count");
+        }
+        return (int) count;
+    }
+
+    static int poolIndex(int value, int size) {
+        return Math.floorMod(value, size);
+    }
+
+    private static void closeHops(String name, List<DeltaHop> hops) {
         if (hops != null) {
             for (DeltaHop hop : hops) {
-                closeQuietly(hop.stream());
+                if (hop.stream() == null) {
+                    continue;
+                }
+                try {
+                    hop.stream().close();
+                } catch (IOException e) {
+                    LOG.warn("Unable to close SQLite delta stream for large segment {} hop {}->{} ({})",
+                            name, hop.sc(), hop.tc(), e.getClass().getSimpleName());
+                }
             }
         }
     }
 
-    private static void closeQuietly(InputStream input) {
+    private static void closeQuietly(String name, InputStream input) {
         if (input != null) {
             try {
                 input.close();
-            } catch (IOException ignored) {
-                // Best-effort cleanup.
+            } catch (IOException e) {
+                LOG.warn("Unable to close SQLite snapshot stream for large segment {} ({})",
+                        name, e.getClass().getSimpleName());
             }
         }
     }
@@ -789,7 +890,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         }
 
         private boolean contains(String key) throws SQLException {
-            PooledConnection connection = _connections.get(_next.getAndIncrement() % _connections.size());
+            PooledConnection connection = _connections.get(poolIndex(_next.getAndIncrement(), _connections.size()));
             return connection.contains(key);
         }
 
@@ -830,7 +931,20 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         }
     }
 
-    private static final class InvalidContentException extends Exception {
+    static final class InvalidContentException extends Exception {
         private static final long serialVersionUID = 1L;
+        private final String _reason;
+
+        private InvalidContentException() {
+            this(null);
+        }
+
+        private InvalidContentException(String reason) {
+            _reason = reason;
+        }
+
+        private String reason() {
+            return _reason;
+        }
     }
 }
