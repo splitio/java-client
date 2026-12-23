@@ -516,6 +516,8 @@ public class SqliteLargeSegmentStorageTest {
                 instanceof LargeSegmentProducerStorage.Invalid);
         Assert.assertTrue(_storage.applyDeltaChain(null, -1, 1, Collections.emptyList())
                 instanceof LargeSegmentProducerStorage.Invalid);
+        Assert.assertTrue(_storage.applyDeltaChain("segment", -1, 1, null)
+                instanceof LargeSegmentProducerStorage.Invalid);
         Assert.assertTrue(_storage.setEmpty(null, -1, 1) instanceof LargeSegmentProducerStorage.StaleCommit);
         _storage.remove(null);
         _storage.markCorrupt(null);
@@ -531,6 +533,7 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertNotNull(_storage.commitToken("segment-0"));
         Assert.assertNull(_storage.commitToken("segment-overflow"));
         Assert.assertTrue(_storage.isCapacityExceeded(null, "segment-overflow"));
+        Assert.assertFalse(_storage.isCapacityExceeded(_storage.commitToken("segment-0"), "segment-overflow"));
     }
 
     /** Verifies default storage capabilities preserve existing implementations. */
@@ -553,6 +556,14 @@ public class SqliteLargeSegmentStorageTest {
                     }
                 };
         Assert.assertFalse(artifacts.isCapacityExceeded(null, null));
+    }
+
+    /** Verifies keys with a strict prefix are ordered by unsigned length after the common bytes. */
+    @Test
+    public void prefixKeysUseUnsignedLengthOrder() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("prefix", -1, 1, "a", "aa");
+        Assert.assertTrue(_storage.contains("prefix", "aa").isMember());
     }
 
     /** Runs the optional 1M-key smoke benchmark when explicitly enabled. */

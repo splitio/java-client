@@ -80,8 +80,11 @@ public class LargeSegmentsConfigTest {
         } catch (IllegalArgumentException expected) {
             Assert.assertTrue(expected.getMessage().contains("verification"));
         }
+        LargeSegmentsConfig.Builder repeated = LargeSegmentsConfig.builder().fullCheckInterval(0);
         Assert.assertEquals(LargeSegmentsConfig.DEFAULT_FULL_CHECK_INTERVAL,
-                LargeSegmentsConfig.builder().fullCheckInterval(0).build().fullCheckInterval());
+                repeated.build().fullCheckInterval());
+        Assert.assertEquals(LargeSegmentsConfig.DEFAULT_FULL_CHECK_INTERVAL,
+                repeated.build().fullCheckInterval());
         Assert.assertEquals(LargeSegmentsConfig.DEFAULT_FULL_CHECK_INTERVAL,
                 LargeSegmentsConfig.builder().fullCheckInterval(-1).build().fullCheckInterval());
     }
