@@ -43,7 +43,7 @@ public final class LargeSegmentContentClient {
     private final Clock _clock;
     private final long _maxContentBytes;
 
-    /** Creates a client with the Phase 1 in-memory content limit. */
+    /** Creates a client with the Phase 1 in-memory content limit; a missing HTTP client fails downloads. */
     public LargeSegmentContentClient(LargeSegmentHttpClient httpClient) {
         this(httpClient, Clock.systemUTC(), DEFAULT_MAX_CONTENT_BYTES);
     }
@@ -53,7 +53,7 @@ public final class LargeSegmentContentClient {
     }
 
     LargeSegmentContentClient(LargeSegmentHttpClient httpClient, Clock clock, long maxContentBytes) {
-        _httpClient = Objects.requireNonNull(httpClient, "httpClient");
+        _httpClient = httpClient;
         _clock = Objects.requireNonNull(clock, "clock");
         if (maxContentBytes <= 0) {
             throw new IllegalArgumentException("maxContentBytes must be positive");
@@ -100,6 +100,9 @@ public final class LargeSegmentContentClient {
         }
         if (sizePresent && file.size > _maxContentBytes) {
             return new LargeSegmentContentResult.CapacityExceeded(file.size, _maxContentBytes);
+        }
+        if (_httpClient == null) {
+            return new LargeSegmentContentResult.Failure("http_client_missing", null, null);
         }
         long sizeLimit = sizePresent ? file.size : _maxContentBytes;
         try (LargeSegmentHttpResponse response = _httpClient.get(target)) {
