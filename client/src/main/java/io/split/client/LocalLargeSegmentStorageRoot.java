@@ -9,7 +9,6 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
-import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -80,16 +79,24 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
             try {
                 FileLock lock = channel.tryLock();
                 if (lock == null) {
-                    channel.close();
+                    closeAfterFailedAcquisition(channel);
                     return new LocalLargeSegmentStorageRoot(root, false, null, null);
                 }
                 return new LocalLargeSegmentStorageRoot(root, true, channel, lock);
-            } catch (OverlappingFileLockException | IOException e) {
-                channel.close();
+            } catch (IOException | RuntimeException e) {
+                closeAfterFailedAcquisition(channel);
                 return new LocalLargeSegmentStorageRoot(root, false, null, null);
             }
         } catch (IOException | RuntimeException e) {
             return new LocalLargeSegmentStorageRoot(root, false, null, null);
+        }
+    }
+
+    private static void closeAfterFailedAcquisition(FileChannel channel) {
+        try {
+            channel.close();
+        } catch (IOException | RuntimeException e) {
+            LOG.warn("Unable to close the large-segment lock channel after a failed acquisition", e);
         }
     }
 

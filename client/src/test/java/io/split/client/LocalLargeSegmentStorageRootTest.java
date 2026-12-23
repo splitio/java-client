@@ -175,6 +175,22 @@ public class LocalLargeSegmentStorageRootTest {
         storage.close();
     }
 
+    /** Verifies unreadable layout metadata wipes segments and is replaced after authentication. */
+    @Test
+    public void unreadableLayoutWipesSegmentsAndRewrites() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("unreadable-layout");
+        LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(root, "ext4");
+        Files.createDirectories(root.resolve("segments/stale"));
+        Files.write(root.resolve("layout.json"), "not-json".getBytes(StandardCharsets.UTF_8));
+
+        Assert.assertTrue(storage.initializeAfterAuth(jwt("env-one"), "test-writer", CLOCK));
+        Assert.assertFalse(Files.exists(root.resolve("segments/stale")));
+        JsonObject layout = Json.fromJson(new String(Files.readAllBytes(root.resolve("layout.json")),
+                StandardCharsets.UTF_8), JsonObject.class);
+        Assert.assertEquals("env-one", layout.get("envId").getAsString());
+        storage.close();
+    }
+
     /** Verifies an unknown layout version also wipes segments. */
     @Test
     public void unknownLayoutVersionWipesSegments() throws Exception {
