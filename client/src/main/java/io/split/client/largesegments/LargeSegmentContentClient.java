@@ -4,6 +4,8 @@ import com.google.common.net.InetAddresses;
 import io.split.auth.AuthError;
 import io.split.client.dtos.LargeSegmentDefinitionV2;
 import org.apache.hc.core5.http.HttpStatus;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -22,9 +24,14 @@ import java.util.Objects;
 import java.util.function.BooleanSupplier;
 import java.util.zip.GZIPInputStream;
 
+/** Downloads and verifies large-segment content without leaking network or callback failures to callers. */
 public final class LargeSegmentContentClient {
+    private static final Logger LOG = LoggerFactory.getLogger(LargeSegmentContentClient.class);
+    /** Returned when the received or declared content size is invalid. */
     public static final String SIZE_MISMATCH = "size_mismatch";
+    /** Returned when the content digest differs from the declared hash. */
     public static final String HASH_MISMATCH = "hash_mismatch";
+    /** Returned when the content encoding or compression is invalid. */
     public static final String FORMAT_MISMATCH = "format_mismatch";
 
     private static final int BUFFER_SIZE = 8192;
@@ -36,6 +43,7 @@ public final class LargeSegmentContentClient {
     private final Clock _clock;
     private final long _maxContentBytes;
 
+    /** Creates a client with the Phase 1 in-memory content limit. */
     public LargeSegmentContentClient(LargeSegmentHttpClient httpClient) {
         this(httpClient, Clock.systemUTC(), DEFAULT_MAX_CONTENT_BYTES);
     }
@@ -58,10 +66,14 @@ public final class LargeSegmentContentClient {
         return download(file, () -> false);
     }
 
-    /** Enforces declared sizes and applies the Phase 1 in-memory limit to every download. */
+    /** Enforces declared sizes and content limits, returning cancellation callback failures as cancellation. */
     public LargeSegmentContentResult download(LargeSegmentDefinitionV2.File file, BooleanSupplier cancelled) {
-        Objects.requireNonNull(file, "file");
-        Objects.requireNonNull(cancelled, "cancelled");
+        if (file == null) {
+            return new LargeSegmentContentResult.Failure("invalid_url", null, null);
+        }
+        if (cancelled == null || isCancelled(cancelled)) {
+            return new LargeSegmentContentResult.Cancelled();
+        }
         final URI target;
         try {
             target = URI.create(file.url);
@@ -105,7 +117,7 @@ public final class LargeSegmentContentClient {
             int currentChunkSize = 0;
             long actualSize = 0;
             while (true) {
-                if (cancelled.getAsBoolean()) {
+                if (isCancelled(cancelled)) {
                     return new LargeSegmentContentResult.Cancelled();
                 }
                 int read = body.read(currentChunk, currentChunkSize, BUFFER_SIZE - currentChunkSize);
@@ -212,6 +224,16 @@ public final class LargeSegmentContentClient {
             return InetAddresses.forString(address).isLoopbackAddress();
         } catch (IllegalArgumentException e) {
             return false;
+        }
+    }
+
+    private static boolean isCancelled(BooleanSupplier cancelled) {
+        try {
+            return cancelled.getAsBoolean();
+        } catch (Throwable e) {
+            LOG.warn("Large segment content download cancelled because the cancellation callback failed: {}",
+                    e.getClass().getSimpleName());
+            return true;
         }
     }
 
