@@ -199,6 +199,7 @@ public class SplitFactoryImpl implements SplitFactory {
     private final Object _largeSegmentStorageRootLock = new Object();
     private LocalLargeSegmentStorageRoot _largeSegmentStorageRoot;
     private boolean _largeSegmentStorageRootInitialized;
+    private boolean _largeSegmentStorageRootClosed;
     private RequestDecorator _requestDecorator;
 
     // Constructor for standalone mode
@@ -622,7 +623,8 @@ public class SplitFactoryImpl implements SplitFactory {
 
     LocalLargeSegmentStorageRoot largeSegmentStorageRoot() {
         synchronized (_largeSegmentStorageRootLock) {
-            if (_largeSegmentStorageRootInitialized || isTerminated || _largeSegmentStoragePath == null) {
+            if (_largeSegmentStorageRootInitialized || _largeSegmentStorageRootClosed
+                    || _largeSegmentStoragePath == null) {
                 return _largeSegmentStorageRoot;
             }
             _largeSegmentStorageRootInitialized = true;
@@ -640,6 +642,7 @@ public class SplitFactoryImpl implements SplitFactory {
 
     private void closeLocalStorageRoot() {
         synchronized (_largeSegmentStorageRootLock) {
+            _largeSegmentStorageRootClosed = true;
             if (_largeSegmentStorageRoot == null) {
                 return;
             }

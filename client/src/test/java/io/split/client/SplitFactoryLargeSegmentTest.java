@@ -30,6 +30,7 @@ import java.io.InputStream;
 import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.net.URL;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.HashSet;
@@ -71,6 +72,20 @@ public class SplitFactoryLargeSegmentTest {
         LocalLargeSegmentStorageRoot reopened = LocalLargeSegmentStorageRoot.open(root);
         Assert.assertTrue(reopened.isEnabled());
         reopened.close();
+    }
+
+    /** Verifies destroying a factory before lazy acquisition leaves the path untouched. */
+    @Test
+    public void destroyBeforeStorageAcquisitionPreventsIo() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("destroy-before-acquire");
+        SplitClientConfig config = SplitClientConfig.builder()
+                .streamingEnabled(false)
+                .largeSegments(LargeSegmentsConfig.builder().storagePath(root.toString()).build())
+                .build();
+        SplitFactoryImpl factory = new SplitFactoryImpl(API_KEY, config);
+        factory.destroy();
+        Assert.assertNull(factory.largeSegmentStorageRoot());
+        Assert.assertFalse(Files.exists(root));
     }
 
     /** Verifies an invalid path is rejected as a configuration error. */
