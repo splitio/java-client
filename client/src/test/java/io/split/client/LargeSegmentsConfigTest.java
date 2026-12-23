@@ -80,12 +80,10 @@ public class LargeSegmentsConfigTest {
         } catch (IllegalArgumentException expected) {
             Assert.assertTrue(expected.getMessage().contains("verification"));
         }
-        try {
-            LargeSegmentsConfig.builder().fullCheckInterval(0).build();
-            Assert.fail("Expected a non-positive fullCheckInterval to fail");
-        } catch (IllegalArgumentException expected) {
-            Assert.assertTrue(expected.getMessage().contains("fullCheckInterval"));
-        }
+        Assert.assertEquals(LargeSegmentsConfig.DEFAULT_FULL_CHECK_INTERVAL,
+                LargeSegmentsConfig.builder().fullCheckInterval(0).build().fullCheckInterval());
+        Assert.assertEquals(LargeSegmentsConfig.DEFAULT_FULL_CHECK_INTERVAL,
+                LargeSegmentsConfig.builder().fullCheckInterval(-1).build().fullCheckInterval());
     }
 
     // CFG-004: an unset engine is valid and is never replaced by memory.

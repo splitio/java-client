@@ -1,12 +1,18 @@
 package io.split.client;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.nio.file.Paths;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Configuration of large segments. Build it with {@link #builder()} and pass it to
  * {@link SplitClientConfig.Builder#largeSegments(LargeSegmentsConfig)}.
  */
 public final class LargeSegmentsConfig {
+    private static final Logger LOG = LoggerFactory.getLogger(LargeSegmentsConfig.class);
+    private static final AtomicBoolean INVALID_FULL_CHECK_INTERVAL_WARNED = new AtomicBoolean();
 
     /** In-memory engine identifier. */
     public static final String ENGINE_MEMORY = "memory";
@@ -178,7 +184,7 @@ public final class LargeSegmentsConfig {
             return this;
         }
 
-        /** Sets the number of SQLite builds between full integrity checks. Default is 10. */
+        /** Sets the builds between full checks. Non-positive values use the default with a warning. */
         public Builder fullCheckInterval(int fullCheckInterval) {
             _fullCheckInterval = fullCheckInterval;
             return this;
@@ -202,7 +208,11 @@ public final class LargeSegmentsConfig {
                 throw new IllegalArgumentException("largeSegments verification must be QUICK or FULL");
             }
             if (_fullCheckInterval <= 0) {
-                throw new IllegalArgumentException("largeSegments fullCheckInterval must be positive");
+                if (INVALID_FULL_CHECK_INTERVAL_WARNED.compareAndSet(false, true)) {
+                    LOG.warn("largeSegments fullCheckInterval must be positive; using default {}",
+                            DEFAULT_FULL_CHECK_INTERVAL);
+                }
+                _fullCheckInterval = DEFAULT_FULL_CHECK_INTERVAL;
             }
             return new LargeSegmentsConfig(_enabled, _engine, _storagePath, _memoryMaxKeys,
                     _maxConcurrentSyncs, _maxConcurrentFetches, _verification, _fullCheckInterval,
