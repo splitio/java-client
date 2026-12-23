@@ -31,6 +31,7 @@ final class LocalLargeSegmentStorageRoot {
     private static final String LOCK = "LOCK";
     private static final String STATE = "state.json";
     private static final String SEGMENTS = "segments";
+    private static final int MAX_STATE_SEGMENTS = 10000;
 
     private final Path _root;
     private final boolean _enabled;
@@ -179,27 +180,26 @@ final class LocalLargeSegmentStorageRoot {
         if (!_enabled) {
             return;
         }
+        if (state.segments == null || state.segments.size() > MAX_STATE_SEGMENTS) {
+            throw new IOException("state.json exceeds the segment limit");
+        }
         state.updatedAt = Instant.now(clock).toString();
         writeJsonAtomic(_root.resolve(STATE), state);
     }
 
-    State readState(Clock clock) {
+    State readState(Clock clock) throws IOException {
         if (!_enabled) {
             return new State(0, Instant.now(clock).toString(), Collections.emptyMap());
         }
         try {
             byte[] content = Files.readAllBytes(_root.resolve(STATE));
             State state = Json.fromJson(new String(content, StandardCharsets.UTF_8), State.class);
-            if (state == null || state.segments == null) {
+            if (state == null || state.segments == null || state.segments.size() > MAX_STATE_SEGMENTS) {
                 throw new IOException("Invalid state.json");
             }
             return state;
         } catch (IOException | RuntimeException e) {
-            try {
-                wipeSegments();
-            } catch (IOException ignored) {
-                // The next commit retries the wipe.
-            }
+            wipeSegments();
             return new State(0, Instant.now(clock).toString(), Collections.emptyMap());
         }
     }

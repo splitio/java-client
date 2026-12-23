@@ -20,6 +20,8 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /** Tests local storage-root safety, locking, layout, and state commits. */
@@ -197,6 +199,28 @@ public class LocalLargeSegmentStorageRootTest {
         storage.close();
     }
 
+    /** Verifies an oversize state is rejected before replacing the previous commit. */
+    @Test
+    public void oversizeStateIsRejected() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("state-cap");
+        LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(root, "ext4");
+        LocalLargeSegmentStorageRoot.SegmentState segment = new LocalLargeSegmentStorageRoot.SegmentState(
+                1, 1, new LocalLargeSegmentStorageRoot.StoreState("sqlite", "3.55.0.0", 1),
+                "verified", "updated");
+        Map<String, LocalLargeSegmentStorageRoot.SegmentState> segments = new HashMap<>();
+        for (int i = 0; i <= 10000; i++) {
+            segments.put("segment-" + i, segment);
+        }
+        try {
+            storage.writeState(new LocalLargeSegmentStorageRoot.State(1, "before", segments), CLOCK);
+            Assert.fail("Expected the state segment cap to reject the commit");
+        } catch (IOException expected) {
+            Assert.assertTrue(expected.getMessage().contains("segment limit"));
+        }
+        Assert.assertFalse(Files.exists(root.resolve("state.json")));
+        storage.close();
+    }
+
     /** Verifies state structure, directory sanitization, and generation naming. */
     @Test
     public void stateAndNamesFollowLayoutContract() throws Exception {
@@ -266,6 +290,7 @@ public class LocalLargeSegmentStorageRootTest {
 final class LocalLargeSegmentStorageRootLockHolder {
     private LocalLargeSegmentStorageRootLockHolder() { }
 
+    /** Holds the requested root open long enough for the parent test to verify cross-JVM exclusion. */
     public static void main(String[] args) throws IOException {
         LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(Paths.get(args[0]), "ext4");
         if (!storage.isEnabled()) {
