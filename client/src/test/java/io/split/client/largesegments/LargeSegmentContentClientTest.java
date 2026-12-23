@@ -25,6 +25,7 @@ import org.mockito.Mockito;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -598,24 +599,37 @@ public class LargeSegmentContentClientTest {
         Mockito.verifyZeroInteractions(apache);
     }
 
-    /** Verifies valid-hash truncated gzip cannot commit partial storage state. */
+    /** Verifies unchecked HTTP-client failures become retryable outcomes instead of escaping. */
     @Test
-    public void validHashTruncatedGzipCannotCommitPartialStorage() throws Exception {
+    public void uncheckedHttpClientFailureIsRetryable() throws Exception {
+        CloseableHttpClient apache = Mockito.mock(CloseableHttpClient.class);
+        Mockito.when(apache.execute(Mockito.anyObject())).thenThrow(new IllegalStateException("client failure"));
+        byte[] content = bytes("content");
+        LargeSegmentDefinitionV2.File file = file(URI.create("https://example.test/content"),
+                content, 0, hash(content));
+
+        LargeSegmentContentResult.RetryableError result = (LargeSegmentContentResult.RetryableError)
+                new LargeSegmentContentClient(new LargeSegmentHttpClient(apache, tokens())).download(file);
+
+        Assert.assertEquals("network", result.reason());
+        Assert.assertTrue(result.cause() instanceof IllegalStateException);
+    }
+
+    /** Verifies valid-hash truncated gzip is retryable and never reaches storage. */
+    @Test
+    public void validHashTruncatedGzipIsRetryableAndCannotCommitStorage() throws Exception {
         byte[] gzip = gzip("a\nb\n");
         byte[] truncated = Arrays.copyOf(gzip, gzip.length - 4);
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
             server.start();
             server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(truncated)));
-            LargeSegmentContentResult.Success result = (LargeSegmentContentResult.Success) client(server, apache)
-                    .download(file(server.url("/content").uri(), truncated, 1, hash(truncated)));
+            LargeSegmentContentResult.RetryableError result = (LargeSegmentContentResult.RetryableError)
+                    client(server, apache).download(
+                            file(server.url("/content").uri(), truncated, 1, hash(truncated)));
             InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
 
-            LargeSegmentProducerStorage.ApplyResult applied = storage.applySnapshot(
-                    "segment", -1, 42, 2, result.decompressingStream());
-
-            Assert.assertTrue(applied instanceof LargeSegmentProducerStorage.Error);
-            Assert.assertEquals(LargeSegmentProducerStorage.STREAM_ERROR,
-                    ((LargeSegmentProducerStorage.Error) applied).reason());
+            Assert.assertEquals("network", result.reason());
+            Assert.assertTrue(result.cause() instanceof EOFException);
             Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
                     storage.contains("segment", "a").state());
             server.shutdown();
