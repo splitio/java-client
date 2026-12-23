@@ -39,16 +39,11 @@ public final class V3AuthApiClient implements AuthApiClient {
         _telemetryRuntimeProducer = telemetryRuntimeProducer;
     }
 
-    /** Creates an adapter backed by the factory-owned token source. */
+    /** Creates an adapter backed by the factory-owned token source, whose callback owns refresh telemetry. */
     public V3AuthApiClient(TokenSource tokenSource) {
-        this(tokenSource, null);
-    }
-
-    /** Creates an adapter backed by the factory-owned token source, with streaming telemetry. */
-    public V3AuthApiClient(TokenSource tokenSource, TelemetryRuntimeProducer telemetryRuntimeProducer) {
         _fetcher = null;
         _tokenSource = tokenSource;
-        _telemetryRuntimeProducer = telemetryRuntimeProducer;
+        _telemetryRuntimeProducer = null;
     }
 
     /** Authenticates streaming, preserving retry behavior for network and malformed-response failures. */
@@ -68,7 +63,7 @@ public final class V3AuthApiClient implements AuthApiClient {
             String channels = getChannels(jwt);
             JsonObject body = response.response() instanceof JsonObject ? (JsonObject) response.response() : null;
             boolean pushEnabled = streamingEnabled(body) && !channels.isEmpty();
-            if (_telemetryRuntimeProducer != null && _tokenSource == null) {
+            if (_telemetryRuntimeProducer != null) {
                 _telemetryRuntimeProducer.recordTokenRefreshes();
             }
             return new AuthenticationResponse(pushEnabled, response.jwt(), channels, getExpiration(jwt), false);
