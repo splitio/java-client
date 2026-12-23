@@ -527,6 +527,10 @@ public final class LargeSegmentSynchronizer {
             if (!isRunCurrent(slot, state._generation)) {
                 return CompletableFuture.completedFuture(Outcome.success());
             }
+            Outcome capacity = sqliteCapacityOutcome(state, slot._name, 0);
+            if (capacity != null) {
+                return CompletableFuture.completedFuture(capacity);
+            }
             return CompletableFuture.completedFuture(fromApplyResult(slot,
                     _storage.setEmpty(state._commitToken, slot._name, state._startCn, definition.changeNumber)));
         }
@@ -587,7 +591,19 @@ public final class LargeSegmentSynchronizer {
         return expected == definition.changeNumber ? definition.deltas : null;
     }
 
+    private Outcome sqliteCapacityOutcome(RunState state, String name, long keys) {
+        if (_storage instanceof SqliteArtifactStorage && !_storage.canAdmit(state._commitToken, name, keys)) {
+            return Outcome.capacity().withDiagnostics("storage", "capacity_exceeded", null, null);
+        }
+        return null;
+    }
+
     private Outcome downloadAndApplySnapshot(Slot slot, RunState state, LargeSegmentDefinitionV2 definition) {
+        long admissionKeys = definition.snapshot == null ? 0 : definition.snapshot.keyCount;
+        Outcome capacity = sqliteCapacityOutcome(state, slot._name, admissionKeys);
+        if (capacity != null) {
+            return capacity;
+        }
         if (_storage instanceof SqliteArtifactStorage
                 && ((SqliteArtifactStorage) _storage).preferSqliteArtifact()
                 && definition.snapshotAlternates != null) {

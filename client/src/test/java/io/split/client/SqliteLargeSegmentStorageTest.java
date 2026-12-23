@@ -487,6 +487,19 @@ public class SqliteLargeSegmentStorageTest {
         assertInvalid(result, "sqlite_schema");
     }
 
+    /** Verifies JDBC initialization failures close resources and mark only the failed generation corrupt. */
+    @Test
+    public void lookupInitializationFailureIsContained() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        execute(onlyDatabase(), "DROP TABLE keys");
+
+        LargeSegmentConsumerStorage.LookupResult result = _storage.contains("segment", "a");
+
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.CORRUPT, result.state());
+        Assert.assertEquals(1, result.changeNumber());
+    }
+
     /** Verifies null segment names never escape as unchecked host exceptions. */
     @Test
     public void nullNamesAreContained() throws Exception {

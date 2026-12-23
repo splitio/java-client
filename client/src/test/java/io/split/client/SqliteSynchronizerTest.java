@@ -166,6 +166,27 @@ public class SqliteSynchronizerTest {
         Assert.assertFalse(paths.contains("/unused-text-alternate"));
     }
 
+    /** Verifies a full slot table rejects snapshot and empty definitions before content download. */
+    @Test
+    public void capacityRejectsDefinitionsBeforeDownload() throws Exception {
+        newFixture(true);
+        for (int i = 0; i < 10_000; i++) {
+            Assert.assertNotNull(_storage.commitToken("segment-" + i));
+        }
+        _server.enqueue(new MockResponse().setBody(definition("/must-not-download")));
+        _server.enqueue(new MockResponse().setBody("{\"v\":2,\"t\":\"LS_EMPTY\",\"cn\":1}"));
+
+        _synchronizer.onDefinitionsChanged(Collections.singleton("snapshot-overflow"));
+        Assert.assertNotNull(_server.takeRequest(5, TimeUnit.SECONDS));
+        Assert.assertNull(_server.takeRequest(250, TimeUnit.MILLISECONDS));
+        Assert.assertEquals(1, _server.getRequestCount());
+
+        _synchronizer.onDefinitionsChanged(Collections.singleton("empty-overflow"));
+        Assert.assertNotNull(_server.takeRequest(5, TimeUnit.SECONDS));
+        Assert.assertNull(_server.takeRequest(250, TimeUnit.MILLISECONDS));
+        Assert.assertEquals(2, _server.getRequestCount());
+    }
+
     private void newFixture(boolean preferArtifact) throws Exception {
         _server = new MockWebServer();
         _server.start();
