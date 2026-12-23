@@ -96,7 +96,8 @@ public final class DefaultTokenSource implements TokenSource {
             byte[] payload = Base64.getUrlDecoder().decode(parts[1]);
             JsonObject claims = Json.fromJson(new String(payload, StandardCharsets.UTF_8), JsonObject.class);
             long expiresAt = claims.get("exp").getAsLong();
-            return new Grant(response.jwt(), expiresAt, response.response());
+            String envId = claims.has("x-fme-envId") ? claims.get("x-fme-envId").getAsString() : null;
+            return new Grant(response.jwt(), expiresAt, response.response(), envId);
         } catch (Exception e) {
             throw new AuthError("invalid_token", false, e);
         }

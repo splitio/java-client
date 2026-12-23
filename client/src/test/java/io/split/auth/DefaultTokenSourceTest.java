@@ -37,6 +37,7 @@ public class DefaultTokenSourceTest {
         source.onRefresh(callbacks::incrementAndGet);
 
         Grant initial = source.current();
+        Assert.assertEquals("env-test", initial.envId());
         clock.setEpochSecond(940);
         Assert.assertSame(initial, source.current());
         Assert.assertEquals(1, calls.get());
@@ -259,7 +260,7 @@ public class DefaultTokenSourceTest {
     }
 
     private static String jwt(long expiresAt) {
-        String payload = "{\"exp\":" + expiresAt + "}";
+        String payload = "{\"exp\":" + expiresAt + ",\"x-fme-envId\":\"env-test\"}";
         return "e30." + Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(payload.getBytes(StandardCharsets.UTF_8)) + ".signature";
     }

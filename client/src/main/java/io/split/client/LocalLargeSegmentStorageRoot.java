@@ -1,6 +1,5 @@
 package io.split.client;
 
-import com.google.gson.JsonObject;
 import io.split.client.utils.Json;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,7 +19,6 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -50,6 +48,9 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
 
     /** Opens a storage root using the detected backing filesystem. */
     static LocalLargeSegmentStorageRoot open(Path root) {
+        if (root == null) {
+            return new LocalLargeSegmentStorageRoot(null, false, null, null);
+        }
         try {
             Path existing = root.toAbsolutePath();
             while (existing != null && !Files.exists(existing)) {
@@ -57,21 +58,24 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
             }
             return open(root, existing == null ? null : Files.getFileStore(existing).type());
         } catch (IOException | RuntimeException e) {
-            return new LocalLargeSegmentStorageRoot(root, false, null, null);
+            return disabled(root, "unable to inspect the backing filesystem", e);
         }
     }
 
     static LocalLargeSegmentStorageRoot open(Path root, String fileSystemType) {
-        if (root == null || !isSupportedFilesystem(fileSystemType)) {
-            return new LocalLargeSegmentStorageRoot(root, false, null, null);
+        if (root == null) {
+            return new LocalLargeSegmentStorageRoot(null, false, null, null);
+        }
+        if (!isSupportedFilesystem(fileSystemType)) {
+            return disabled(root, "unsupported filesystem type " + fileSystemType, null);
         }
         try {
             Path absolute = root.toAbsolutePath();
             if (Files.exists(absolute) && !Files.isDirectory(absolute)) {
-                return new LocalLargeSegmentStorageRoot(root, false, null, null);
+                return disabled(root, "the storage path is not a directory", null);
             }
             if (Files.isDirectory(absolute) && hasForeignContent(absolute)) {
-                return new LocalLargeSegmentStorageRoot(root, false, null, null);
+                return disabled(root, "the storage directory contains unrelated content", null);
             }
             Files.createDirectories(absolute);
             Path lockPath = absolute.resolve(LOCK);
@@ -80,16 +84,25 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
                 FileLock lock = channel.tryLock();
                 if (lock == null) {
                     closeAfterFailedAcquisition(channel);
-                    return new LocalLargeSegmentStorageRoot(root, false, null, null);
+                    return disabled(root, "LOCK is held by another process", null);
                 }
                 return new LocalLargeSegmentStorageRoot(root, true, channel, lock);
             } catch (IOException | RuntimeException e) {
                 closeAfterFailedAcquisition(channel);
-                return new LocalLargeSegmentStorageRoot(root, false, null, null);
+                return disabled(root, "unable to acquire LOCK", e);
             }
         } catch (IOException | RuntimeException e) {
-            return new LocalLargeSegmentStorageRoot(root, false, null, null);
+            return disabled(root, "unable to open the storage root", e);
         }
+    }
+
+    private static LocalLargeSegmentStorageRoot disabled(Path root, String reason, Exception failure) {
+        if (failure == null) {
+            LOG.warn("Large-segment local storage is disabled: {}", reason);
+        } else {
+            LOG.warn("Large-segment local storage is disabled: " + reason, failure);
+        }
+        return new LocalLargeSegmentStorageRoot(root, false, null, null);
     }
 
     private static void closeAfterFailedAcquisition(FileChannel channel) {
@@ -121,8 +134,9 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
                 if (LAYOUT.equals(name) || LOCK.equals(name)) {
                     continue;
                 }
-                if (hasLayout && (STATE.equals(name) || (STATE + ".tmp").equals(name)
-                        || (LAYOUT + ".tmp").equals(name) || SEGMENTS.equals(name))) {
+                if ((hasLayout && (STATE.equals(name) || (STATE + ".tmp").equals(name)
+                        || (LAYOUT + ".tmp").equals(name) || SEGMENTS.equals(name)))
+                        || (!hasLayout && (LAYOUT + ".tmp").equals(name))) {
                     continue;
                 }
                 return true;
@@ -140,26 +154,25 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
         return _root;
     }
 
-    boolean initializeAfterAuth(String jwt, String createdBy, Clock clock) {
-        if (!_enabled) {
-            return false;
-        }
-        String envId = envIdFromJwt(jwt);
-        if (envId == null) {
+    boolean initializeAfterAuth(String envId, String createdBy, Clock clock) {
+        if (!_enabled || envId == null) {
             return false;
         }
         try {
             Path layoutPath = _root.resolve(LAYOUT);
+            boolean layoutExists = Files.exists(layoutPath);
             Layout existing = readLayout(layoutPath);
-            if (existing == null || existing.layoutVersion != 1 || !envId.equals(existing.envId)) {
-                wipeSegments();
-            } else {
+            if (existing != null && existing.layoutVersion == 1 && envId.equals(existing.envId)) {
                 return true;
+            }
+            if (layoutExists || existing != null) {
+                resetStorage();
             }
             Layout layout = new Layout(1, envId, createdBy, Instant.now(clock).toString());
             writeJsonAtomic(layoutPath, layout);
             return true;
         } catch (IOException | RuntimeException e) {
+            LOG.warn("Unable to initialize the large-segment storage layout", e);
             return false;
         }
     }
@@ -171,22 +184,15 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
         try {
             return Json.fromJson(new String(Files.readAllBytes(path), StandardCharsets.UTF_8), Layout.class);
         } catch (IOException | RuntimeException e) {
+            LOG.warn("Unable to read the existing large-segment layout; rebuilding it", e);
             return null;
         }
     }
 
-    static String envIdFromJwt(String jwt) {
-        try {
-            String[] parts = jwt.split("\\.", -1);
-            if (parts.length != 3) {
-                return null;
-            }
-            JsonObject payload = Json.fromJson(new String(Base64.getUrlDecoder().decode(parts[1]),
-                    StandardCharsets.UTF_8), JsonObject.class);
-            return payload.get("x-fme-envId").getAsString();
-        } catch (RuntimeException e) {
-            return null;
-        }
+    private void resetStorage() throws IOException {
+        wipeSegments();
+        Files.deleteIfExists(_root.resolve(STATE));
+        Files.deleteIfExists(_root.resolve(STATE + ".tmp"));
     }
 
     void writeState(State state, Clock clock) throws IOException {
@@ -204,8 +210,12 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
         if (!_enabled) {
             return new State(0, Instant.now(clock).toString(), Collections.emptyMap());
         }
+        Path statePath = _root.resolve(STATE);
+        if (!Files.exists(statePath)) {
+            return new State(0, Instant.now(clock).toString(), Collections.emptyMap());
+        }
         try {
-            byte[] content = Files.readAllBytes(_root.resolve(STATE));
+            byte[] content = Files.readAllBytes(statePath);
             State state = Json.fromJson(new String(content, StandardCharsets.UTF_8), State.class);
             if (state == null || state.segments == null || state.segments.size() > MAX_STATE_SEGMENTS) {
                 throw new IOException("Invalid state.json");
@@ -215,8 +225,9 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
             try {
                 wipeSegments();
             } catch (IOException wipeFailure) {
-                LOG.warn("Unable to wipe large-segment state; using an empty state", wipeFailure);
+                e.addSuppressed(wipeFailure);
             }
+            LOG.warn("Resetting large-segment storage after a state read failure", e);
             return new State(0, Instant.now(clock).toString(), Collections.emptyMap());
         }
     }
@@ -232,7 +243,6 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
                 Files.deleteIfExists(path);
             }
         }
-        Files.createDirectories(segments);
     }
 
     private static void writeJsonAtomic(Path target, Object value) throws IOException {

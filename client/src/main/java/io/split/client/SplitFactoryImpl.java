@@ -629,9 +629,6 @@ public class SplitFactoryImpl implements SplitFactory {
             _largeSegmentStorageRootInitialized = true;
             try {
                 _largeSegmentStorageRoot = LocalLargeSegmentStorageRoot.open(Paths.get(_largeSegmentStoragePath));
-                if (!_largeSegmentStorageRoot.isEnabled()) {
-                    _log.warn("Large-segment local storage is disabled for the configured storage path");
-                }
             } catch (RuntimeException e) {
                 _log.warn("Large-segment local storage is disabled because the storage path is invalid", e);
             }
