@@ -1,6 +1,7 @@
 package io.split.client;
 
 import io.split.client.dtos.ProxyConfiguration;
+import io.split.client.largesegments.LocalLargeSegmentStorageRoot;
 import io.split.engine.evaluator.EvaluationContext;
 import io.split.engine.evaluator.EvaluatorImp;
 import io.split.engine.evaluator.Labels;
@@ -16,7 +17,9 @@ import org.apache.log4j.Logger;
 import org.apache.log4j.SimpleLayout;
 import org.apache.log4j.WriterAppender;
 import org.junit.Assert;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.mockito.Mockito;
 import pluggable.CustomStorageWrapper;
 
@@ -27,6 +30,7 @@ import java.io.InputStream;
 import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.net.URL;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -42,6 +46,31 @@ import java.util.function.Consumer;
 
 public class SplitFactoryLargeSegmentTest {
     private static final String API_KEY = "large-segments-test";
+
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
+
+    @Test
+    public void storagePathLockIsReleasedOnDestroy() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("factory-storage");
+        SplitClientConfig config = SplitClientConfig.builder()
+                .streamingEnabled(false)
+                .largeSegments(LargeSegmentsConfig.builder().storagePath(root.toString()).build())
+                .build();
+        SplitFactoryImpl factory = new SplitFactoryImpl(API_KEY, config);
+        try {
+            LocalLargeSegmentStorageRoot owned = (LocalLargeSegmentStorageRoot) field(factory,
+                    "_largeSegmentStorageRoot");
+            Assert.assertNotNull(owned);
+            Assert.assertTrue(owned.isEnabled());
+            Assert.assertFalse(LocalLargeSegmentStorageRoot.open(root).isEnabled());
+        } finally {
+            factory.destroy();
+        }
+        LocalLargeSegmentStorageRoot reopened = LocalLargeSegmentStorageRoot.open(root);
+        Assert.assertTrue(reopened.isEnabled());
+        reopened.close();
+    }
 
     @Test
     public void memoryEngineCreatesStorage() throws Exception {
@@ -204,6 +233,7 @@ public class SplitFactoryLargeSegmentTest {
             Assert.assertNull(field(factory, "_largeSegmentHttpClient"));
             Assert.assertNull(field(factory, "_largeSegmentRfdClient"));
             Assert.assertNull(field(factory, "_largeSegmentSynchronizer"));
+            Assert.assertNull(field(factory, "_largeSegmentStorageRoot"));
             try {
                 new LargeSegmentMatcher("vip").match("key", null, null, evaluationContext);
                 Assert.fail("expected LargeSegmentNotReadyException");

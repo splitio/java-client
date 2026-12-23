@@ -41,6 +41,7 @@ import io.split.client.largesegments.LargeSegmentContentClient;
 import io.split.client.largesegments.LargeSegmentHttpClient;
 import io.split.client.largesegments.LargeSegmentRfdClient;
 import io.split.client.largesegments.LargeSegmentSynchronizer;
+import io.split.client.largesegments.LocalLargeSegmentStorageRoot;
 import io.split.client.utils.FileInputStreamProvider;
 import io.split.client.utils.FileTypeEnum;
 import io.split.client.utils.InputStreamProvider;
@@ -137,6 +138,7 @@ import java.net.URISyntaxException;
 import java.security.KeyStore;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.nio.file.Paths;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.HashSet;
@@ -193,6 +195,7 @@ public class SplitFactoryImpl implements SplitFactory {
     private final LargeSegmentHttpClient _largeSegmentHttpClient;
     private final LargeSegmentRfdClient _largeSegmentRfdClient;
     private final LargeSegmentSynchronizer _largeSegmentSynchronizer;
+    private final LocalLargeSegmentStorageRoot _largeSegmentStorageRoot;
     private RequestDecorator _requestDecorator;
 
     // Constructor for standalone mode
@@ -361,6 +364,7 @@ public class SplitFactoryImpl implements SplitFactory {
             shutdown.setName("split-destroy-worker");
             Runtime.getRuntime().addShutdownHook(shutdown);
         }
+        _largeSegmentStorageRoot = openLocalStorageRoot(config);
     }
 
     // Constructor for consumer mode
@@ -378,6 +382,7 @@ public class SplitFactoryImpl implements SplitFactory {
         _largeSegmentHttpClient = null;
         _largeSegmentRfdClient = null;
         _largeSegmentSynchronizer = null;
+        _largeSegmentStorageRoot = null;
 
         Metadata metadata = new Metadata(config.ipAddressEnabled(), SplitClientConfig.splitSdkVersion);
         _userStorageWrapper = new UserStorageWrapper(customStorageWrapper);
@@ -487,6 +492,7 @@ public class SplitFactoryImpl implements SplitFactory {
         _largeSegmentHttpClient = null;
         _largeSegmentRfdClient = null;
         _largeSegmentSynchronizer = null;
+        _largeSegmentStorageRoot = null;
         _telemetryStorageProducer = new NoopTelemetryStorage();
 
         SegmentCache segmentCache = new SegmentCacheInMemoryImpl();
@@ -604,9 +610,34 @@ public class SplitFactoryImpl implements SplitFactory {
             }
         } catch (IOException e) {
             _log.error("We could not shutdown split", e);
+        } finally {
+            closeLocalStorageRoot();
         }
         _apiKeyCounter.remove(_apiToken);
         isTerminated = true;
+    }
+
+    private static LocalLargeSegmentStorageRoot openLocalStorageRoot(SplitClientConfig config) {
+        String storagePath = config.largeSegments().storagePath();
+        if (storagePath == null) {
+            return null;
+        }
+        LocalLargeSegmentStorageRoot root = LocalLargeSegmentStorageRoot.open(Paths.get(storagePath));
+        if (!root.isEnabled()) {
+            _log.warn("Large-segment local storage is disabled for the configured storage path");
+        }
+        return root;
+    }
+
+    private void closeLocalStorageRoot() {
+        if (_largeSegmentStorageRoot == null) {
+            return;
+        }
+        try {
+            _largeSegmentStorageRoot.close();
+        } catch (IOException e) {
+            _log.warn("Unable to release the large-segment storage lock", e);
+        }
     }
 
     @Override

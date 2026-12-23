@@ -28,7 +28,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-final class LocalLargeSegmentStorageRoot {
+/** Owns the local large-segment storage directory and its cross-process lock. */
+public final class LocalLargeSegmentStorageRoot implements AutoCloseable {
     private static final String LAYOUT = "layout.json";
     private static final String LOCK = "LOCK";
     private static final String STATE = "state.json";
@@ -48,7 +49,8 @@ final class LocalLargeSegmentStorageRoot {
         _lock = lock;
     }
 
-    static LocalLargeSegmentStorageRoot open(Path root) {
+    /** Opens a storage root using the detected backing filesystem. */
+    public static LocalLargeSegmentStorageRoot open(Path root) {
         try {
             Path existing = root.toAbsolutePath();
             while (existing != null && !Files.exists(existing)) {
@@ -122,7 +124,8 @@ final class LocalLargeSegmentStorageRoot {
         return false;
     }
 
-    boolean isEnabled() {
+    /** Returns whether this factory acquired the storage root. */
+    public boolean isEnabled() {
         return _enabled;
     }
 
@@ -280,7 +283,9 @@ final class LocalLargeSegmentStorageRoot {
         }
     }
 
-    void close() throws IOException {
+    /** Releases the lock and its channel without deleting LOCK. */
+    @Override
+    public void close() throws IOException {
         try {
             if (_lock != null) {
                 _lock.release();
