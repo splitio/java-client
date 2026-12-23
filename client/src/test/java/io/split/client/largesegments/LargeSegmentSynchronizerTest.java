@@ -271,7 +271,8 @@ public class LargeSegmentSynchronizerTest {
                 throw new AssertionError(e);
             }
         };
-        ExecutorService lifecycleExecutor = Executors.newSingleThreadExecutor();
+        ExecutorService lifecycleExecutor = Executors.newSingleThreadExecutor(
+                LargeSegmentSynchronizer.defaultThreadFactory());
         try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(1),
                 upperBound -> Math.max(1, upperBound / 2), contentClient, beforeSlotLock)) {
             AtomicInteger rfdRequests = new AtomicInteger();
@@ -338,7 +339,8 @@ public class LargeSegmentSynchronizerTest {
             };
             return new LargeSegmentContentResult.Success(stream, 1);
         };
-        ExecutorService lifecycleExecutor = Executors.newSingleThreadExecutor();
+        ExecutorService lifecycleExecutor = Executors.newSingleThreadExecutor(
+                LargeSegmentSynchronizer.defaultThreadFactory());
         try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(1),
                 upperBound -> Math.max(1, upperBound / 2), contentClient)) {
             AtomicInteger rfdRequests = new AtomicInteger();
@@ -1045,6 +1047,21 @@ public class LargeSegmentSynchronizerTest {
             fixture.server.enqueue(new MockResponse().setBody("a\n"));
             fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
             await(() -> fixture.storage.contains("seg", "a").isMember());
+        }
+    }
+
+    /** Covers executorQueuesAreBounded. */
+    @Test
+    public void executorQueuesAreBounded() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            for (String fieldName : Arrays.asList("_rfdExecutor", "_syncExecutor")) {
+                Field field = LargeSegmentSynchronizer.class.getDeclaredField(fieldName);
+                field.setAccessible(true);
+                java.util.concurrent.ThreadPoolExecutor executor =
+                        (java.util.concurrent.ThreadPoolExecutor) field.get(fixture.synchronizer);
+                Assert.assertTrue(executor.getQueue() instanceof java.util.concurrent.ArrayBlockingQueue);
+                Assert.assertEquals(10000, executor.getQueue().size() + executor.getQueue().remainingCapacity());
+            }
         }
     }
 

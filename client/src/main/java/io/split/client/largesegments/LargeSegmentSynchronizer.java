@@ -15,6 +15,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -23,6 +24,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
@@ -131,9 +133,15 @@ public final class LargeSegmentSynchronizer {
             return;
         }
         ThreadFactory actualThreadFactory = namedDaemonThreadFactory(threadFactory);
-        _rfdExecutor = Executors.newFixedThreadPool(fetchLimit, actualThreadFactory);
-        _syncExecutor = Executors.newFixedThreadPool(syncLimit, actualThreadFactory);
+        _rfdExecutor = boundedExecutor(fetchLimit, actualThreadFactory);
+        _syncExecutor = boundedExecutor(syncLimit, actualThreadFactory);
         _pollExecutor = Executors.newSingleThreadScheduledExecutor(actualThreadFactory);
+    }
+
+    private static ExecutorService boundedExecutor(int threads, ThreadFactory threadFactory) {
+        return new ThreadPoolExecutor(threads, threads, 0, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(MAX_REFERENCED_SEGMENTS), threadFactory,
+                new ThreadPoolExecutor.AbortPolicy());
     }
 
     /** Applies added and removed flag/RBS references without blocking the caller; oversized sets are rejected. */
