@@ -7,6 +7,7 @@ import io.split.client.largesegments.LargeSegmentHttpClient;
 import io.split.client.largesegments.LargeSegmentRfdClient;
 import io.split.client.largesegments.LargeSegmentSynchronizer;
 import io.split.storages.LargeSegmentConsumerStorage;
+import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -19,6 +20,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.mockito.Mockito;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -166,6 +168,40 @@ public class SqliteSynchronizerTest {
         Assert.assertFalse(paths.contains("/unused-text-alternate"));
     }
 
+    /** Verifies a storage-level adoption error retains fallback to a usable text snapshot. */
+    @Test
+    public void adoptionErrorFallsBackToTextSnapshot() throws Exception {
+        Path sqlite = folder.newFile("adoption-error.sqlite").toPath();
+        createValidDatabase(sqlite);
+        newFixture(true);
+        Files.createDirectory(_root.path().resolve("state.json.tmp"));
+        _server.setDispatcher(new Dispatcher() {
+            @Override
+            public MockResponse dispatch(RecordedRequest request) {
+                try {
+                    String path = request.getRequestUrl().encodedPath();
+                    if ("/error-sqlite".equals(path)) {
+                        return new MockResponse().setBody(new Buffer().write(Files.readAllBytes(sqlite)));
+                    }
+                    if ("/text-snapshot".equals(path)) {
+                        Files.deleteIfExists(_root.path().resolve("state.json.tmp"));
+                        return new MockResponse().setBody("a\n");
+                    }
+                    return new MockResponse().setBody(definition("/error-sqlite"));
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                }
+            }
+        });
+
+        _synchronizer.onDefinitionsChanged(Collections.singleton("segment"));
+
+        awaitMember();
+        Set<String> paths = requestPaths();
+        Assert.assertTrue(paths.contains("/error-sqlite"));
+        Assert.assertTrue(paths.contains("/text-snapshot"));
+    }
+
     /** Verifies a full slot table rejects snapshot and empty definitions before content download. */
     @Test
     public void capacityRejectsDefinitionsBeforeDownload() throws Exception {
@@ -197,7 +233,8 @@ public class SqliteSynchronizerTest {
         _root = LocalLargeSegmentStorageRoot.open(folder.getRoot().toPath().resolve("storage"), "ext4");
         TokenSource tokens = Mockito.mock(TokenSource.class);
         Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null, "env-one"));
-        _storage = new SqliteLargeSegmentStorage(() -> _root, tokens, CLOCK, LargeSegmentsConfig.Verification.QUICK, 10, preferArtifact);
+        _storage = new SqliteLargeSegmentStorage(() -> _root, tokens, CLOCK,
+                LargeSegmentsConfig.Verification.QUICK, 10, preferArtifact);
         LargeSegmentHttpClient http = new LargeSegmentHttpClient(HttpClients.custom()
                 .disableAutomaticRetries().disableContentCompression().disableRedirectHandling().build(), tokens);
         _synchronizer = new LargeSegmentSynchronizer(_storage,

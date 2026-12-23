@@ -350,6 +350,12 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 return false;
             }
             long cn = previous == null ? -1 : previous._cn;
+            if (previous != null && previous._state == State.CORRUPT) {
+                if (!_pendingRetirements.isEmpty() && persistState()) {
+                    retirePending();
+                }
+                return true;
+            }
             slot.set(new Generation(State.CORRUPT, cn, null, 0, previous == null ? 0 : previous._build,
                     previous == null ? ENGINE_VERSION : previous._engineVersion));
             if (persistState()) {
@@ -837,7 +843,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 return;
             }
             for (DeltaHop hop : _hops) {
-                if (hop.stream() == null) {
+                if (hop == null || hop.stream() == null) {
                     continue;
                 }
                 try {
@@ -988,7 +994,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         private ReadPool(Path file) throws SQLException {
             try {
                 for (int i = 0; i < READER_POOL_SIZE; i++) {
-                    _connections.add(new PooledConnection(readUrl(file)));
+                    _connections.add(new PooledConnection(readUrl(file), file));
                 }
             } catch (SQLException | RuntimeException e) {
                 for (PooledConnection connection : _connections) {
@@ -1016,9 +1022,11 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         private final Connection _connection;
         private final PreparedStatement _lookup;
         private final Object _lock = new Object();
+        private final String _context;
 
-        private PooledConnection(String url) throws SQLException {
+        private PooledConnection(String url, Path file) throws SQLException {
             Connection connection = DriverManager.getConnection(url);
+            _context = file.getParent().getParent().getFileName() + "/" + file.getParent().getFileName();
             try {
                 _connection = connection;
                 _lookup = connection.prepareStatement("SELECT 1 FROM keys WHERE key = ?");
@@ -1046,12 +1054,14 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 try {
                     _lookup.close();
                 } catch (SQLException e) {
-                    LOG.warn("Unable to close SQLite lookup statement ({})", e.getClass().getSimpleName());
+                    LOG.warn("Unable to close SQLite lookup statement for {} ({})",
+                            _context, e.getClass().getSimpleName());
                 }
                 try {
                     _connection.close();
                 } catch (SQLException e) {
-                    LOG.warn("Unable to close SQLite read connection ({})", e.getClass().getSimpleName());
+                    LOG.warn("Unable to close SQLite read connection for {} ({})",
+                            _context, e.getClass().getSimpleName());
                 }
             }
         }

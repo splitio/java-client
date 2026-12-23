@@ -527,7 +527,7 @@ public final class LargeSegmentSynchronizer {
             if (!isRunCurrent(slot, state._generation)) {
                 return CompletableFuture.completedFuture(Outcome.success());
             }
-            Outcome capacity = sqliteCapacityOutcome(state, slot._name);
+            Outcome capacity = sqlitePreflightOutcome(state, slot._name);
             if (capacity != null) {
                 return CompletableFuture.completedFuture(capacity);
             }
@@ -591,16 +591,20 @@ public final class LargeSegmentSynchronizer {
         return expected == definition.changeNumber ? definition.deltas : null;
     }
 
-    private Outcome sqliteCapacityOutcome(RunState state, String name) {
-        if (_storage instanceof SqliteArtifactStorage
-                && ((SqliteArtifactStorage) _storage).isCapacityExceeded(state._commitToken, name)) {
-            return Outcome.capacity().withDiagnostics("storage", "capacity_exceeded", null, null);
+    private Outcome sqlitePreflightOutcome(RunState state, String name) {
+        if (_storage instanceof SqliteArtifactStorage) {
+            if (((SqliteArtifactStorage) _storage).isCapacityExceeded(state._commitToken, name)) {
+                return Outcome.capacity().withDiagnostics("storage", "capacity_exceeded", null, null);
+            }
+            if (state._commitToken == null) {
+                return Outcome.retry(null).withDiagnostics("storage", "storage_unavailable", null, null);
+            }
         }
         return null;
     }
 
     private Outcome downloadAndApplySnapshot(Slot slot, RunState state, LargeSegmentDefinitionV2 definition) {
-        Outcome capacity = sqliteCapacityOutcome(state, slot._name);
+        Outcome capacity = sqlitePreflightOutcome(state, slot._name);
         if (capacity != null) {
             return capacity;
         }
@@ -623,7 +627,8 @@ public final class LargeSegmentSynchronizer {
                     LargeSegmentProducerStorage.ApplyResult adopted =
                             ((SqliteArtifactStorage) _storage).adoptFile(state._commitToken, slot._name,
                                     state._startCn, definition.changeNumber, candidate.keyCount, stream);
-                    if (adopted instanceof LargeSegmentProducerStorage.Invalid) {
+                    if (adopted instanceof LargeSegmentProducerStorage.Invalid
+                            || adopted instanceof LargeSegmentProducerStorage.Error) {
                         fallbackReason = applyDiagnostics(adopted);
                     } else {
                         return fromSnapshotApplyResult(slot, adopted);

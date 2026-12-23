@@ -425,9 +425,9 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertEquals(1, SqliteLargeSegmentStorage.poolIndex(Integer.MIN_VALUE, 3));
     }
 
-    /** Verifies failed metadata writes roll back empty, remove, and corrupt transitions. */
+    /** Verifies failed writes roll back empty/remove while corrupt remains effective with deferred cleanup. */
     @Test
-    public void metadataFailureRollsBackLifecycleTransitions() throws Exception {
+    public void metadataFailurePreservesLifecycleContracts() throws Exception {
         newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
         commitSnapshot("segment", -1, 1, "a");
         Files.createDirectory(_root.path().resolve("state.json.tmp"));
@@ -436,6 +436,7 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertTrue(_storage.contains("segment", "a").isMember());
         _storage.remove("segment");
         Assert.assertTrue(_storage.contains("segment", "a").isMember());
+        _storage.markCorrupt("segment");
         _storage.markCorrupt("segment");
         Assert.assertEquals(LargeSegmentConsumerStorage.State.CORRUPT,
                 _storage.contains("segment", "a").state());
@@ -449,7 +450,7 @@ public class SqliteLargeSegmentStorageTest {
                 failingInput(true)) instanceof LargeSegmentProducerStorage.Invalid);
         Assert.assertTrue(_storage.applyDeltaChain("segment", -1, 1, java.util.Arrays.asList(
                 new LargeSegmentProducerStorage.DeltaHop(-1, 1, failingInput(true)),
-                new LargeSegmentProducerStorage.DeltaHop(-1, 1, null)))
+                new LargeSegmentProducerStorage.DeltaHop(-1, 1, null), null))
                 instanceof LargeSegmentProducerStorage.Invalid);
         Assert.assertTrue(_storage.applySnapshot(_storage.commitToken("segment"), "segment", -1, 1, 1,
                 failingInput(false)) instanceof LargeSegmentProducerStorage.Error);
