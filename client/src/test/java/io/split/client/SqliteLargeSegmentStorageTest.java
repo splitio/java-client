@@ -538,6 +538,24 @@ public class SqliteLargeSegmentStorageTest {
         assertInvalid(result, "sqlite_schema");
     }
 
+    /** Verifies additional non-key indexes do not interfere with schema validation. */
+    @Test
+    public void adoptFileAllowsAdditionalIndexes() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        Path database = folder.newFile("additional-index.sqlite").toPath();
+        execute(database, "PRAGMA application_id = 1179469105");
+        execute(database, "PRAGMA user_version = 1");
+        execute(database, "CREATE TABLE keys (key TEXT NOT NULL PRIMARY KEY, note TEXT) WITHOUT ROWID");
+        execute(database, "CREATE INDEX note_index ON keys(note)");
+        execute(database, "INSERT INTO keys (key, note) VALUES ('a', 'note')");
+
+        LargeSegmentProducerStorage.ApplyResult result = _storage.adoptFile(_storage.commitToken("segment"),
+                "segment", -1, 1, 1, Files.newInputStream(database));
+
+        Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Committed);
+        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+    }
+
     /** Verifies oversized persisted counts are rejected with a recoverable not-ready state. */
     @Test
     public void oversizedPersistedCountIsNotRecovered() throws Exception {
