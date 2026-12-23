@@ -35,6 +35,7 @@ public final class LargeSegmentSynchronizer {
     private static final long BACKOFF_BASE_MS = 1000;
     private static final long BACKOFF_MAX_MS = TimeUnit.MINUTES.toMillis(5);
     private static final int MAX_CONSECUTIVE_RETRIES = 10;
+    private static final int MAX_REFERENCED_SEGMENTS = 10000;
 
     private final LargeSegmentProducerStorage _storage;
     private final LargeSegmentRfdClient _rfdClient;
@@ -136,13 +137,18 @@ public final class LargeSegmentSynchronizer {
         _pollExecutor = Executors.newSingleThreadScheduledExecutor(actualThreadFactory);
     }
 
-    /** Applies added and removed flag/RBS references without blocking the caller. */
+    /** Applies added and removed flag/RBS references without blocking the caller; oversized sets are rejected. */
     public void onDefinitionsChanged(Set<String> referencedNames) {
         if (_disabled) {
             return;
         }
         if (referencedNames == null) {
             LOG.warn("Ignoring a null large-segment reference set");
+            return;
+        }
+        if (referencedNames.size() > MAX_REFERENCED_SEGMENTS) {
+            LOG.error("Ignoring {} large-segment references, exceeding the {} reference cap",
+                    referencedNames.size(), MAX_REFERENCED_SEGMENTS);
             return;
         }
         Set<String> references = new HashSet<>(referencedNames);
@@ -166,6 +172,23 @@ public final class LargeSegmentSynchronizer {
             }
             for (String name : added) {
                 trigger(name, UNKNOWN_TARGET_CN, true);
+            }
+            evictIdleSlots();
+        }
+    }
+
+    private void evictIdleSlots() {
+        if (_slots.size() <= MAX_REFERENCED_SEGMENTS) {
+            return;
+        }
+        for (Slot slot : _slots.values()) {
+            synchronized (slot._lock) {
+                if (!slot._running && slot._pending == null && slot._retryTask == null) {
+                    _slots.remove(slot._name, slot);
+                }
+            }
+            if (_slots.size() <= MAX_REFERENCED_SEGMENTS) {
+                return;
             }
         }
     }

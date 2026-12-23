@@ -998,6 +998,32 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers oversizedReferenceSetIsRejectedBeforeCopying. */
+    @Test
+    public void oversizedReferenceSetIsRejectedBeforeCopying() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            fixture.server.enqueue(new MockResponse().setResponseCode(304));
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.server.getRequestCount() == 1);
+            Set<String> oversized = new java.util.AbstractSet<String>() {
+                @Override
+                public int size() {
+                    return 10001;
+                }
+
+                @Override
+                public java.util.Iterator<String> iterator() {
+                    throw new AssertionError("The oversized set must not be iterated");
+                }
+            };
+
+            fixture.synchronizer.onDefinitionsChanged(oversized);
+            fixture.server.enqueue(new MockResponse().setResponseCode(304));
+            fixture.synchronizer.sweep();
+            await(() -> fixture.server.getRequestCount() == 2);
+        }
+    }
+
     /** Covers nullSegmentNamesAreFilteredWithoutBlockingValidReferences. */
     @Test
     public void nullSegmentNamesAreFilteredWithoutBlockingValidReferences() throws Exception {
