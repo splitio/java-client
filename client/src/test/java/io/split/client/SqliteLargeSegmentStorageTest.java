@@ -201,7 +201,7 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Committed);
         Assert.assertEquals(2, _storage.changeNumber("segment"));
         Assert.assertTrue(_storage.contains("segment", "a").isMember());
-        Assert.assertEquals(org.sqlite.SQLiteJDBCLoader.getVersion(), _storage.version());
+        Assert.assertEquals(expectedDriverVersion(), _storage.version());
     }
 
     /** Verifies a non-SQLite header is rejected. */
@@ -372,7 +372,7 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertFalse(Files.exists(orphan));
         Assert.assertEquals(7, _storage.changeNumber("segment"));
         Assert.assertTrue(_storage.contains("segment", "a").isMember());
-        Assert.assertEquals(org.sqlite.SQLiteJDBCLoader.getVersion(), _storage.version());
+        Assert.assertEquals(expectedDriverVersion(), _storage.version());
     }
 
     /** Verifies corrupt generations are not restored as empty or valid after restart. */
@@ -606,6 +606,11 @@ public class SqliteLargeSegmentStorageTest {
             return paths.filter(path -> path.getFileName().toString().equals("keys.sqlite"))
                     .findFirst().orElseThrow(() -> new AssertionError("No SQLite database found"));
         }
+    }
+
+    private static String expectedDriverVersion() throws Exception {
+        return DriverManager.getDriver("jdbc:sqlite:").getMajorVersion() + "."
+                + DriverManager.getDriver("jdbc:sqlite:").getMinorVersion();
     }
 
     private static void execute(Path database, String sql) throws Exception {

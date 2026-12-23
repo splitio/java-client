@@ -20,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.sql.Connection;
+import java.sql.Driver;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -46,7 +47,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private static final Logger LOG = LoggerFactory.getLogger(SqliteLargeSegmentStorage.class);
     private static final String ENGINE = "sqlite";
     /** SQLite JDBC driver version, persisted separately from the database schema version. */
-    private static final String ENGINE_VERSION = org.sqlite.SQLiteJDBCLoader.getVersion();
+    private static final String ENGINE_VERSION = sqliteDriverVersion();
     private static final int APPLICATION_ID = 0x464D4531;
     /** Database schema version. */
     private static final int USER_VERSION = 1;
@@ -826,6 +827,15 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
 
     static int poolIndex(int value, int size) {
         return Math.floorMod(value, size);
+    }
+
+    private static String sqliteDriverVersion() {
+        try {
+            Driver driver = DriverManager.getDriver("jdbc:sqlite:");
+            return driver.getMajorVersion() + "." + driver.getMinorVersion();
+        } catch (SQLException | RuntimeException e) {
+            return "unknown";
+        }
     }
 
     private static final class DeltaHopStreams implements AutoCloseable {
