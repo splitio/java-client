@@ -7,10 +7,10 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
-import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -54,6 +54,21 @@ public class LocalLargeSegmentStorageRootTest {
         Assert.assertFalse(Files.exists(root.resolve("LOCK")));
     }
 
+    /** Verifies a layout marker does not make unrelated content an owned storage root. */
+    @Test
+    public void foreignDirectoryWithLayoutIsRefused() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("foreign-layout");
+        Files.createDirectories(root);
+        Files.write(root.resolve("layout.json"), "{}".getBytes(StandardCharsets.UTF_8));
+        Files.write(root.resolve("unrelated.txt"), "keep".getBytes(StandardCharsets.UTF_8));
+
+        LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(root, "ext4");
+        Assert.assertFalse(storage.isEnabled());
+        Assert.assertEquals("keep", new String(Files.readAllBytes(root.resolve("unrelated.txt")),
+                StandardCharsets.UTF_8));
+        Assert.assertFalse(Files.exists(root.resolve("LOCK")));
+    }
+
     /** Verifies a second factory cannot acquire the same lock and LOCK is never deleted. */
     @Test
     public void secondFactoryIsDisabledAndLockSurvivesClose() throws Exception {
@@ -83,8 +98,7 @@ public class LocalLargeSegmentStorageRootTest {
                 "io.split.client.largesegments.LocalLargeSegmentStorageRootLockHolder", root.toString())
                 .redirectErrorStream(true).start();
         try {
-            BufferedReader output = new BufferedReader(new InputStreamReader(process.getInputStream(),
-                    StandardCharsets.UTF_8));
+            InputStream output = process.getInputStream();
             Assert.assertEquals("locked", awaitLockSignal(process, output));
             LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(root, "ext4");
             Assert.assertFalse(storage.isEnabled());
@@ -221,12 +235,20 @@ public class LocalLargeSegmentStorageRootTest {
         storage.close();
     }
 
-    private static String awaitLockSignal(Process process, BufferedReader output)
+    private static String awaitLockSignal(Process process, InputStream output)
             throws IOException, InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        ByteArrayOutputStream received = new ByteArrayOutputStream();
         while (System.nanoTime() < deadline) {
-            if (output.ready() || !process.isAlive()) {
-                return output.readLine();
+            while (output.available() > 0) {
+                int current = output.read();
+                if (current == '\n') {
+                    return new String(received.toByteArray(), StandardCharsets.UTF_8).trim();
+                }
+                received.write(current);
+            }
+            if (!process.isAlive()) {
+                return new String(received.toByteArray(), StandardCharsets.UTF_8).trim();
             }
             Thread.sleep(50);
         }

@@ -9,7 +9,6 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -102,15 +101,18 @@ final class LocalLargeSegmentStorageRoot {
     }
 
     private static boolean hasForeignContent(Path root) throws IOException {
-        if (Files.exists(root.resolve(LAYOUT))) {
-            return false;
-        }
+        boolean hasLayout = Files.exists(root.resolve(LAYOUT));
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
             for (Path entry : entries) {
                 String name = entry.getFileName().toString();
-                if (!LOCK.equals(name)) {
-                    return true;
+                if (LAYOUT.equals(name) || LOCK.equals(name)) {
+                    continue;
                 }
+                if (hasLayout && (STATE.equals(name) || (STATE + ".tmp").equals(name)
+                        || (LAYOUT + ".tmp").equals(name) || SEGMENTS.equals(name))) {
+                    continue;
+                }
+                return true;
             }
         }
         return false;
@@ -245,8 +247,6 @@ final class LocalLargeSegmentStorageRoot {
             try {
                 Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                 return;
-            } catch (AtomicMoveNotSupportedException e) {
-                throw e;
             } catch (java.nio.file.AccessDeniedException e) {
                 if (attempt == 4) {
                     throw e;
