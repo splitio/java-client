@@ -31,14 +31,27 @@ public class LocalLargeSegmentStorageRootTest {
 
     /** Verifies network and FUSE filesystems are rejected without creating the storage root. */
     @Test
-    public void unsupportedFilesystemIsRejectedWithoutTouchingPath() {
+    public void unsupportedFilesystemIsRejectedWithoutTouchingPath() throws Exception {
         Path root = folder.getRoot().toPath().resolve("unsupported");
         LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(root, "nfs4");
         Assert.assertFalse(storage.isEnabled());
+        Assert.assertFalse(storage.initializeAfterAuth(jwt("env-one"), "test-writer", CLOCK));
+        Assert.assertEquals(0, storage.readState(CLOCK).seq);
+        storage.writeState(new LocalLargeSegmentStorageRoot.State(1, "before", Collections.emptyMap()), CLOCK);
         Assert.assertFalse(Files.exists(root));
         Assert.assertFalse(LocalLargeSegmentStorageRoot.isSupportedFilesystem("fuseblk"));
         Assert.assertTrue(LocalLargeSegmentStorageRoot.isSupportedFilesystem("ext4"));
         Assert.assertTrue(LocalLargeSegmentStorageRoot.isSupportedFilesystem("tmpfs"));
+    }
+
+    /** Verifies production open detects the backing filesystem and exposes the configured root. */
+    @Test
+    public void openDetectsLocalFilesystem() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("detected");
+        LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(root);
+        Assert.assertTrue(storage.isEnabled());
+        Assert.assertEquals(root, storage.path());
+        storage.close();
     }
 
     /** Verifies a directory with unrelated content is refused without modifying it. */
@@ -52,6 +65,11 @@ public class LocalLargeSegmentStorageRootTest {
         Assert.assertFalse(storage.isEnabled());
         Assert.assertEquals("keep", new String(Files.readAllBytes(existing), StandardCharsets.UTF_8));
         Assert.assertFalse(Files.exists(root.resolve("LOCK")));
+
+        Path regularFile = folder.getRoot().toPath().resolve("regular-file");
+        Files.write(regularFile, "keep".getBytes(StandardCharsets.UTF_8));
+        Assert.assertFalse(LocalLargeSegmentStorageRoot.open(regularFile, "ext4").isEnabled());
+        Assert.assertEquals("keep", new String(Files.readAllBytes(regularFile), StandardCharsets.UTF_8));
     }
 
     /** Verifies a layout marker does not make unrelated content an owned storage root. */
@@ -140,6 +158,10 @@ public class LocalLargeSegmentStorageRootTest {
         Path stale = root.resolve("segments/stale/generation");
         Files.createDirectories(stale.getParent());
         Files.write(stale, "stale".getBytes(StandardCharsets.UTF_8));
+        byte[] originalLayout = Files.readAllBytes(root.resolve("layout.json"));
+        Assert.assertTrue(storage.initializeAfterAuth(jwt("env-one"), "unchanged-writer", CLOCK));
+        Assert.assertArrayEquals(originalLayout, Files.readAllBytes(root.resolve("layout.json")));
+        Assert.assertTrue(Files.exists(stale));
 
         Assert.assertTrue(storage.initializeAfterAuth(jwt("env-two"), "new-writer", CLOCK));
         Assert.assertFalse(Files.exists(stale));
