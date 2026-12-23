@@ -73,6 +73,28 @@ public class SplitFactoryLargeSegmentTest {
         reopened.close();
     }
 
+    /** Verifies a foreign storage path is disabled without modifying its content. */
+    @Test
+    public void foreignStoragePathIsDisabled() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("factory-foreign");
+        Files.createDirectories(root);
+        Files.write(root.resolve("unrelated.txt"), "keep".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        SplitClientConfig config = SplitClientConfig.builder()
+                .streamingEnabled(false)
+                .largeSegments(LargeSegmentsConfig.builder().storagePath(root.toString()).build())
+                .build();
+        SplitFactoryImpl factory = new SplitFactoryImpl(API_KEY, config);
+        try {
+            LocalLargeSegmentStorageRoot storage = factory.largeSegmentStorageRoot();
+            Assert.assertNotNull(storage);
+            Assert.assertFalse(storage.isEnabled());
+            Assert.assertEquals("keep", new String(Files.readAllBytes(root.resolve("unrelated.txt")),
+                    java.nio.charset.StandardCharsets.UTF_8));
+        } finally {
+            factory.destroy();
+        }
+    }
+
     /** Verifies destroying a factory before lazy acquisition leaves the path untouched. */
     @Test
     public void destroyBeforeStorageAcquisitionPreventsIo() throws Exception {

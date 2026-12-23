@@ -8,7 +8,7 @@ public class LargeSegmentsConfigTest {
     // CFG-001
     @Test
     public void defaults() {
-        LargeSegmentsConfig config = LargeSegmentsConfig.builder().build();
+        LargeSegmentsConfig config = LargeSegmentsConfig.builder().storagePath(null).build();
 
         Assert.assertTrue(config.enabled());
         Assert.assertNull(config.engine());

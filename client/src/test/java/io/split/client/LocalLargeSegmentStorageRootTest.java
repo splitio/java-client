@@ -41,6 +41,13 @@ public class LocalLargeSegmentStorageRootTest {
         storage.writeState(new LocalLargeSegmentStorageRoot.State(1, "before", Collections.emptyMap()), CLOCK);
         Assert.assertFalse(Files.exists(root));
         Assert.assertFalse(LocalLargeSegmentStorageRoot.isSupportedFilesystem("fuseblk"));
+        Assert.assertFalse(LocalLargeSegmentStorageRoot.isSupportedFilesystem(null));
+        Assert.assertFalse(LocalLargeSegmentStorageRoot.open(null, "ext4").isEnabled());
+        for (String type : new String[]{"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "tmpfs", "ramfs",
+                "overlay", "rootfs", "ntfs", "vfat", "exfat", "apfs", "hfs+", "ufs"}) {
+            Assert.assertTrue(type, LocalLargeSegmentStorageRoot.isSupportedFilesystem(type));
+        }
+        storage.close();
         Assert.assertTrue(LocalLargeSegmentStorageRoot.isSupportedFilesystem("ext4"));
         Assert.assertTrue(LocalLargeSegmentStorageRoot.isSupportedFilesystem("tmpfs"));
     }
@@ -142,6 +149,8 @@ public class LocalLargeSegmentStorageRootTest {
         LocalLargeSegmentStorageRoot first = LocalLargeSegmentStorageRoot.open(root, "ext4");
         Assert.assertTrue(first.initializeAfterAuth(jwt("env-one"), "test-writer", CLOCK));
         first.writeState(new LocalLargeSegmentStorageRoot.State(11, "before", Collections.emptyMap()), CLOCK);
+        Files.write(root.resolve("state.json.tmp"), "partial".getBytes(StandardCharsets.UTF_8));
+        Files.write(root.resolve("layout.json.tmp"), "partial".getBytes(StandardCharsets.UTF_8));
         first.close();
 
         LocalLargeSegmentStorageRoot reopened = LocalLargeSegmentStorageRoot.open(root, "ext4");
