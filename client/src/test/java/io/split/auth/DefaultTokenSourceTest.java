@@ -25,6 +25,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public class DefaultTokenSourceTest {
 
+    /** Verifies the existing grant constructor has no environment identity. */
+    @Test
+    public void grantWithoutEnvIdDefaultsToNull() {
+        Assert.assertNull(new Grant("jwt", 1000, null).envId());
+    }
+
     @Test
     public void currentUsesStrictSixtySecondMargin() throws Exception {
         MutableClock clock = new MutableClock(0);
