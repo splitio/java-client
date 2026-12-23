@@ -73,18 +73,14 @@ public class SplitFactoryLargeSegmentTest {
         reopened.close();
     }
 
-    /** Verifies an invalid path disables lazy local storage without escaping the factory. */
+    /** Verifies an invalid path is rejected as a configuration error. */
     @Test
-    public void invalidStoragePathDoesNotEscapeFactory() throws Exception {
-        SplitClientConfig config = SplitClientConfig.builder()
-                .streamingEnabled(false)
-                .largeSegments(LargeSegmentsConfig.builder().storagePath("\0").build())
-                .build();
-        SplitFactoryImpl factory = new SplitFactoryImpl(API_KEY, config);
+    public void invalidStoragePathFailsConfig() {
         try {
-            Assert.assertNull(factory.largeSegmentStorageRoot());
-        } finally {
-            factory.destroy();
+            LargeSegmentsConfig.builder().storagePath("\0").build();
+            Assert.fail("Expected an invalid storage path to fail configuration");
+        } catch (RuntimeException expected) {
+            Assert.assertTrue(expected instanceof java.nio.file.InvalidPathException);
         }
     }
 

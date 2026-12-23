@@ -1,5 +1,7 @@
 package io.split.client;
 
+import java.nio.file.Paths;
+
 /**
  * Configuration of large segments. Build it with {@link #builder()} and pass it to
  * {@link SplitClientConfig.Builder#largeSegments(LargeSegmentsConfig)}.
@@ -88,6 +90,9 @@ public final class LargeSegmentsConfig {
 
         /** Sets the local storage root used by disk-backed large-segment engines. Unset by default. */
         public Builder storagePath(String storagePath) {
+            if (storagePath != null) {
+                Paths.get(storagePath);
+            }
             _storagePath = storagePath;
             return this;
         }

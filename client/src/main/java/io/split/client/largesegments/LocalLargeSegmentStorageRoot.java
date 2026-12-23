@@ -285,14 +285,19 @@ public final class LocalLargeSegmentStorageRoot implements AutoCloseable {
 
     /** Releases the lock and its channel without deleting LOCK. */
     @Override
-    public void close() throws IOException {
-        try {
-            if (_lock != null) {
+    public void close() {
+        if (_lock != null) {
+            try {
                 _lock.release();
+            } catch (IOException | RuntimeException e) {
+                LOG.warn("Unable to release the large-segment storage lock", e);
             }
-        } finally {
-            if (_lockChannel != null) {
+        }
+        if (_lockChannel != null) {
+            try {
                 _lockChannel.close();
+            } catch (IOException | RuntimeException e) {
+                LOG.warn("Unable to close the large-segment storage lock channel", e);
             }
         }
     }

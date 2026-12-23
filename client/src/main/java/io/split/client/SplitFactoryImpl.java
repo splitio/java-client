@@ -196,6 +196,7 @@ public class SplitFactoryImpl implements SplitFactory {
     private final LargeSegmentRfdClient _largeSegmentRfdClient;
     private final LargeSegmentSynchronizer _largeSegmentSynchronizer;
     private final String _largeSegmentStoragePath;
+    private final Object _largeSegmentStorageRootLock = new Object();
     private LocalLargeSegmentStorageRoot _largeSegmentStorageRoot;
     private boolean _largeSegmentStorageRootInitialized;
     private RequestDecorator _requestDecorator;
@@ -619,31 +620,30 @@ public class SplitFactoryImpl implements SplitFactory {
         isTerminated = true;
     }
 
-    synchronized LocalLargeSegmentStorageRoot largeSegmentStorageRoot() {
-        if (_largeSegmentStorageRootInitialized || isTerminated || _largeSegmentStoragePath == null) {
+    LocalLargeSegmentStorageRoot largeSegmentStorageRoot() {
+        synchronized (_largeSegmentStorageRootLock) {
+            if (_largeSegmentStorageRootInitialized || isTerminated || _largeSegmentStoragePath == null) {
+                return _largeSegmentStorageRoot;
+            }
+            _largeSegmentStorageRootInitialized = true;
+            try {
+                _largeSegmentStorageRoot = LocalLargeSegmentStorageRoot.open(Paths.get(_largeSegmentStoragePath));
+                if (!_largeSegmentStorageRoot.isEnabled()) {
+                    _log.warn("Large-segment local storage is disabled for the configured storage path");
+                }
+            } catch (RuntimeException e) {
+                _log.warn("Large-segment local storage is disabled because the storage path is invalid");
+            }
             return _largeSegmentStorageRoot;
         }
-        _largeSegmentStorageRootInitialized = true;
-        try {
-            _largeSegmentStorageRoot = LocalLargeSegmentStorageRoot.open(Paths.get(_largeSegmentStoragePath));
-            if (!_largeSegmentStorageRoot.isEnabled()) {
-                _log.warn("Large-segment local storage is disabled for the configured storage path");
-            }
-        } catch (RuntimeException e) {
-            _log.warn("Large-segment local storage is disabled because the storage path is invalid");
-        }
-        return _largeSegmentStorageRoot;
     }
 
     private void closeLocalStorageRoot() {
-        if (_largeSegmentStorageRoot == null) {
-            return;
-        }
-        try {
+        synchronized (_largeSegmentStorageRootLock) {
+            if (_largeSegmentStorageRoot == null) {
+                return;
+            }
             _largeSegmentStorageRoot.close();
-        } catch (IOException e) {
-            _log.warn("Unable to release the large-segment storage lock", e);
-        } finally {
             _largeSegmentStorageRoot = null;
         }
     }
