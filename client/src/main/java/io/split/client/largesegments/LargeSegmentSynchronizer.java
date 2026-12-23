@@ -57,6 +57,7 @@ public final class LargeSegmentSynchronizer {
     private final AtomicBoolean _polling = new AtomicBoolean();
     private Set<String> _references = Collections.emptySet();
     private boolean _referencesInitialized;
+    private long _lastOversizeReferenceCount = -1;
     private ScheduledFuture<?> _pollingTask;
 
     /**
@@ -154,9 +155,14 @@ public final class LargeSegmentSynchronizer {
             return;
         }
         if (referencedNames.size() > MAX_REFERENCED_SEGMENTS) {
-            LOG.error("Ignoring {} large-segment references, exceeding the {} reference cap",
-                    referencedNames.size(), MAX_REFERENCED_SEGMENTS);
-            return;
+            synchronized (_lifecycleLock) {
+                if (_lastOversizeReferenceCount != referencedNames.size()) {
+                    _lastOversizeReferenceCount = referencedNames.size();
+                    LOG.error("Ignoring {} large-segment references, exceeding the {} reference cap",
+                            referencedNames.size(), MAX_REFERENCED_SEGMENTS);
+                }
+                return;
+            }
         }
         Set<String> references = new HashSet<>(referencedNames);
         if (references.remove(null)) {
@@ -165,6 +171,7 @@ public final class LargeSegmentSynchronizer {
         Set<String> added;
         Set<String> removed;
         synchronized (_lifecycleLock) {
+            _lastOversizeReferenceCount = -1;
             added = new HashSet<>(references);
             added.removeAll(_references);
             removed = new HashSet<>(_references);

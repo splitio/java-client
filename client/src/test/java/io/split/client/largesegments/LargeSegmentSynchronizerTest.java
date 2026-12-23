@@ -1038,6 +1038,10 @@ public class LargeSegmentSynchronizerTest {
     /** Covers oversizedReferenceSetIsRejectedBeforeCopying. */
     @Test
     public void oversizedReferenceSetIsRejectedBeforeCopying() throws Exception {
+        Logger logger = Logger.getLogger(LargeSegmentSynchronizer.class);
+        StringWriter output = new StringWriter();
+        WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        logger.addAppender(appender);
         try (Fixture fixture = new Fixture(10000)) {
             fixture.server.enqueue(new MockResponse().setResponseCode(304));
             fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
@@ -1055,9 +1059,14 @@ public class LargeSegmentSynchronizerTest {
             };
 
             fixture.synchronizer.onDefinitionsChanged(oversized);
+            fixture.synchronizer.onDefinitionsChanged(oversized);
             fixture.server.enqueue(new MockResponse().setResponseCode(304));
             fixture.synchronizer.sweep();
             await(() -> fixture.server.getRequestCount() == 2);
+            Assert.assertEquals(1, output.toString().split("exceeding the 10000 reference cap", -1).length - 1);
+        } finally {
+            logger.removeAppender(appender);
+            appender.close();
         }
     }
 
