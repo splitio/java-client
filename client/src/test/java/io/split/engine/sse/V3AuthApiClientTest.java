@@ -151,9 +151,11 @@ public class V3AuthApiClientTest {
         Grant refreshed = new Grant(jwt(), 3600, null);
         Mockito.when(tokenSource.current()).thenReturn(initial);
         Mockito.when(tokenSource.refresh(initial)).thenReturn(refreshed);
-        V3AuthApiClient client = new V3AuthApiClient(tokenSource);
+        TelemetryRuntimeProducer telemetry = Mockito.mock(TelemetryRuntimeProducer.class);
+        V3AuthApiClient client = new V3AuthApiClient(tokenSource, telemetry);
         Assert.assertTrue(client.Authenticate().isPushEnabled());
         Assert.assertTrue(client.Authenticate().isPushEnabled());
+        Mockito.verify(telemetry, Mockito.never()).recordTokenRefreshes();
         Mockito.verify(tokenSource, Mockito.times(1)).current();
         Mockito.verify(tokenSource, Mockito.times(1)).refresh(initial);
     }

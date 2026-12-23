@@ -68,7 +68,7 @@ public final class V3AuthApiClient implements AuthApiClient {
             String channels = getChannels(jwt);
             JsonObject body = response.response() instanceof JsonObject ? (JsonObject) response.response() : null;
             boolean pushEnabled = streamingEnabled(body) && !channels.isEmpty();
-            if (_telemetryRuntimeProducer != null) {
+            if (_telemetryRuntimeProducer != null && _tokenSource == null) {
                 _telemetryRuntimeProducer.recordTokenRefreshes();
             }
             return new AuthenticationResponse(pushEnabled, response.jwt(), channels, getExpiration(jwt), false);
