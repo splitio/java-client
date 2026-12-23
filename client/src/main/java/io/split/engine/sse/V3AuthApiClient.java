@@ -25,6 +25,7 @@ public final class V3AuthApiClient implements AuthApiClient {
     private final TokenSource.Fetcher _fetcher;
     private final TokenSource _tokenSource;
     private final TelemetryRuntimeProducer _telemetryRuntimeProducer;
+    private final Object _tokenLock = new Object();
     private Grant _lastGrant;
 
     /** Creates an adapter, retaining retry behavior even for a missing fetcher. */
@@ -78,13 +79,15 @@ public final class V3AuthApiClient implements AuthApiClient {
         }
     }
 
-    private synchronized TokenSource.TokenResponse nextToken() throws AuthError {
-        if (_tokenSource == null) {
-            return _fetcher.fetch();
+    private TokenSource.TokenResponse nextToken() throws AuthError {
+        synchronized (_tokenLock) {
+            if (_tokenSource == null) {
+                return _fetcher.fetch();
+            }
+            Grant grant = _lastGrant == null ? _tokenSource.current() : _tokenSource.refresh(_lastGrant);
+            _lastGrant = grant;
+            return new TokenSource.TokenResponse(grant.jwt(), grant.response());
         }
-        Grant grant = _lastGrant == null ? _tokenSource.current() : _tokenSource.refresh(_lastGrant);
-        _lastGrant = grant;
-        return new TokenSource.TokenResponse(grant.jwt(), grant.response());
     }
 
     private static Jwt decodeJwt(String token) {

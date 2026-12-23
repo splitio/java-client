@@ -20,6 +20,7 @@ import java.lang.reflect.Field;
 
 public class V3AuthTokenFetcherTest {
 
+    /** Verifies that a custom V3 endpoint keeps its query and adds large-segment capabilities. */
     @Test
     public void customEndpointIsUsedVerbatimWithLargeSegmentCapabilities() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
