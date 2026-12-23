@@ -237,11 +237,14 @@ public final class LargeSegmentContentClient {
                     if (memberRead) {
                         return;
                     }
-                    throw new EOFException();
+                    throw new EOFException("Truncated gzip member magic");
                 }
                 int second = input.read();
                 if (second < 0) {
-                    throw new EOFException();
+                    if (memberRead) {
+                        throw new ZipException("Trailing data after gzip member");
+                    }
+                    throw new EOFException("Truncated gzip member magic");
                 }
                 if (first != 0x1f || second != 0x8b) {
                     throw new ZipException("Trailing data after gzip member");
@@ -254,26 +257,34 @@ public final class LargeSegmentContentClient {
     }
 
     private static void readGzipHeader(InputStream input) throws IOException {
-        int method = input.read();
-        int flags = input.read();
-        if (method != 8 || (flags & 0xe0) != 0) {
+        CRC32 headerCrc = new CRC32();
+        headerCrc.update(0x1f);
+        headerCrc.update(0x8b);
+        int method = readHeaderByte(input, headerCrc, "Truncated gzip member header");
+        if (method != 8) {
             throw new ZipException("Invalid gzip header");
         }
-        skipFully(input, 6);
+        int flags = readHeaderByte(input, headerCrc, "Truncated gzip member header");
+        if ((flags & 0xe0) != 0) {
+            throw new ZipException("Invalid gzip header");
+        }
+        readHeaderBytes(input, headerCrc, 6, "Truncated gzip member header");
         if ((flags & 4) != 0) {
-            byte[] lengthBytes = new byte[2];
-            readFully(input, lengthBytes, 0, lengthBytes.length);
+            byte[] lengthBytes = readHeaderBytes(input, headerCrc, 2, "Truncated gzip optional header");
             int length = (lengthBytes[0] & 0xff) | ((lengthBytes[1] & 0xff) << 8);
-            skipFully(input, length);
+            skipHeaderBytes(input, headerCrc, length, "Truncated gzip optional header");
         }
         if ((flags & 8) != 0) {
-            skipZeroTerminated(input);
+            skipZeroTerminatedHeader(input, headerCrc, "Truncated gzip optional header");
         }
         if ((flags & 16) != 0) {
-            skipZeroTerminated(input);
+            skipZeroTerminatedHeader(input, headerCrc, "Truncated gzip optional header");
         }
         if ((flags & 2) != 0) {
-            skipFully(input, 2);
+            int expectedCrc = readLittleEndianShort(input);
+            if ((headerCrc.getValue() & 0xffffL) != expectedCrc) {
+                throw new ZipException("Gzip header CRC mismatch");
+            }
         }
     }
 
@@ -292,7 +303,7 @@ public final class LargeSegmentContentClient {
                 if (inflater.needsInput()) {
                     compressedCount = input.read(compressed);
                     if (compressedCount < 0) {
-                        throw new EOFException();
+                        throw new EOFException("Truncated gzip deflate data");
                     }
                     inflater.setInput(compressed, 0, compressedCount);
                 }
@@ -322,42 +333,59 @@ public final class LargeSegmentContentClient {
         }
     }
 
+    private static int readHeaderByte(InputStream input, CRC32 crc, String eofMessage) throws IOException {
+        int value = input.read();
+        if (value < 0) {
+            throw new EOFException(eofMessage);
+        }
+        crc.update(value);
+        return value;
+    }
+
+    private static byte[] readHeaderBytes(InputStream input, CRC32 crc, int count, String eofMessage)
+            throws IOException {
+        byte[] bytes = new byte[count];
+        readFully(input, bytes, 0, count, eofMessage);
+        crc.update(bytes, 0, count);
+        return bytes;
+    }
+
+    private static void skipHeaderBytes(InputStream input, CRC32 crc, int count, String eofMessage)
+            throws IOException {
+        int remaining = count;
+        while (remaining > 0) {
+            byte[] bytes = readHeaderBytes(input, crc, Math.min(BUFFER_SIZE, remaining), eofMessage);
+            remaining -= bytes.length;
+        }
+    }
+
+    private static void skipZeroTerminatedHeader(InputStream input, CRC32 crc, String eofMessage) throws IOException {
+        while (readHeaderByte(input, crc, eofMessage) != 0) {
+            // Optional header fields are bounded by the already-buffered wire content.
+        }
+    }
+
+    private static int readLittleEndianShort(InputStream input) throws IOException {
+        byte[] bytes = new byte[2];
+        readFully(input, bytes, 0, bytes.length, "Truncated gzip optional header");
+        return (bytes[0] & 0xff) | ((bytes[1] & 0xff) << 8);
+    }
+
     private static long readLittleEndianInt(InputStream input) throws IOException {
         byte[] bytes = new byte[4];
-        readFully(input, bytes, 0, bytes.length);
+        readFully(input, bytes, 0, bytes.length, "Truncated gzip trailer");
         return (bytes[0] & 0xffL) | ((bytes[1] & 0xffL) << 8)
                 | ((bytes[2] & 0xffL) << 16) | ((bytes[3] & 0xffL) << 24);
     }
 
-    private static void skipZeroTerminated(InputStream input) throws IOException {
-        int value;
-        do {
-            value = input.read();
-            if (value < 0) {
-                throw new EOFException();
-            }
-        } while (value != 0);
-    }
-
-    private static void skipFully(InputStream input, int count) throws IOException {
-        byte[] buffer = new byte[Math.min(BUFFER_SIZE, Math.max(1, count))];
-        int remaining = count;
-        while (remaining > 0) {
-            int read = input.read(buffer, 0, Math.min(buffer.length, remaining));
-            if (read < 0) {
-                throw new EOFException();
-            }
-            remaining -= read;
-        }
-    }
-
-    private static void readFully(InputStream input, byte[] buffer, int offset, int length) throws IOException {
+    private static void readFully(InputStream input, byte[] buffer, int offset, int length, String eofMessage)
+            throws IOException {
         int position = offset;
         int remaining = length;
         while (remaining > 0) {
             int read = input.read(buffer, position, remaining);
             if (read < 0) {
-                throw new EOFException();
+                throw new EOFException(eofMessage);
             }
             position += read;
             remaining -= read;

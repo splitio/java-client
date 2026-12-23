@@ -39,6 +39,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.CRC32;
 import java.util.zip.GZIPOutputStream;
 
 /** Tests verified content downloads, bounded buffering, retry metadata, and failure containment. */
@@ -673,18 +674,63 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies truncated magic and flags in a later member are retryable with diagnostics. */
+    @Test
+    public void truncatedSecondGzipMemberHeaderIsRetryable() throws Exception {
+        byte[][] truncatedHeaders = {{0x1f, (byte) 0x8b}, {0x1f, (byte) 0x8b, 0x08}};
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            for (byte[] truncatedHeader : truncatedHeaders) {
+                byte[] content = concat(gzip("a\n"), truncatedHeader);
+                server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(content)));
+                LargeSegmentContentResult.RetryableError result = (LargeSegmentContentResult.RetryableError)
+                        client(server, apache).download(
+                                file(server.url("/content").uri(), content, 1, hash(content)));
+                Assert.assertEquals("network", result.reason());
+                Assert.assertTrue(result.cause() instanceof EOFException);
+                Assert.assertEquals("Truncated gzip member header", result.cause().getMessage());
+            }
+            server.shutdown();
+        }
+    }
+
+    /** Verifies FHCRC is accepted when valid and rejected on any later member when corrupt. */
+    @Test
+    public void headerCrcIsValidatedForEveryGzipMember() throws Exception {
+        byte[] valid = concat(withHeaderCrc(gzip("a\n"), false), withHeaderCrc(gzip("b\n"), false));
+        byte[] invalid = concat(gzip("a\n"), withHeaderCrc(gzip("b\n"), true));
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(valid)));
+            LargeSegmentContentResult.Success success = (LargeSegmentContentResult.Success) client(server, apache)
+                    .download(file(server.url("/content").uri(), valid, 1, hash(valid)));
+            try (InputStream stream = success.decompressingStream()) {
+                Assert.assertEquals("a\nb\n", new String(bytes(stream), StandardCharsets.UTF_8));
+            }
+
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(invalid)));
+            LargeSegmentContentResult.Failure failure = (LargeSegmentContentResult.Failure) client(server, apache)
+                    .download(file(server.url("/content").uri(), invalid, 1, hash(invalid)));
+            Assert.assertEquals(LargeSegmentContentClient.FORMAT_MISMATCH, failure.reason());
+            Assert.assertEquals("Gzip header CRC mismatch", failure.cause().getMessage());
+            server.shutdown();
+        }
+    }
+
     /** Verifies non-gzip trailing bytes after a valid member are rejected as format mismatch. */
     @Test
     public void trailingBytesAfterGzipMemberAreFormatMismatch() throws Exception {
-        byte[] content = concat(gzip("a\n"), bytes("trailing"));
+        byte[][] trailingValues = {bytes("trailing"), {1}};
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
             server.start();
-            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(content)));
-            LargeSegmentContentResult.Failure result = (LargeSegmentContentResult.Failure) client(server, apache)
-                    .download(file(server.url("/content").uri(), content, 1, hash(content)));
+            for (byte[] trailing : trailingValues) {
+                byte[] content = concat(gzip("a\n"), trailing);
+                server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(content)));
+                LargeSegmentContentResult.Failure result = (LargeSegmentContentResult.Failure) client(server, apache)
+                        .download(file(server.url("/content").uri(), content, 1, hash(content)));
+                Assert.assertEquals(LargeSegmentContentClient.FORMAT_MISMATCH, result.reason());
+            }
             InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
-
-            Assert.assertEquals(LargeSegmentContentClient.FORMAT_MISMATCH, result.reason());
             Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
                     storage.contains("segment", "a").state());
             server.shutdown();
@@ -742,6 +788,23 @@ public class LargeSegmentContentClientTest {
 
     private static String hash(byte[] content) throws Exception {
         return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(content));
+    }
+
+    private static byte[] withHeaderCrc(byte[] member, boolean corrupt) {
+        byte[] header = Arrays.copyOf(member, 10);
+        header[3] = 2;
+        CRC32 crc = new CRC32();
+        crc.update(header, 0, header.length);
+        int checksum = (int) (crc.getValue() & 0xffffL);
+        if (corrupt) {
+            checksum ^= 1;
+        }
+        byte[] result = new byte[member.length + 2];
+        System.arraycopy(header, 0, result, 0, header.length);
+        result[10] = (byte) checksum;
+        result[11] = (byte) (checksum >>> 8);
+        System.arraycopy(member, 10, result, 12, member.length - 10);
+        return result;
     }
 
     private static byte[] concat(byte[]... values) {
