@@ -11,8 +11,10 @@ import org.slf4j.LoggerFactory;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URISyntaxException;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
@@ -36,6 +38,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.jar.JarFile;
+import java.util.jar.Manifest;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -832,8 +836,23 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private static String sqliteDriverVersion() {
         try {
             Driver driver = DriverManager.getDriver("jdbc:sqlite:");
+            java.net.URL location = driver.getClass().getProtectionDomain().getCodeSource().getLocation();
+            if ("file".equals(location.getProtocol())) {
+                try (JarFile jar = new JarFile(new File(location.toURI()))) {
+                    Manifest manifest = jar.getManifest();
+                    if (manifest != null) {
+                        String version = manifest.getMainAttributes().getValue("Bundle-Version");
+                        if (version == null) {
+                            version = manifest.getMainAttributes().getValue("Implementation-Version");
+                        }
+                        if (version != null && !version.isEmpty()) {
+                            return version;
+                        }
+                    }
+                }
+            }
             return driver.getMajorVersion() + "." + driver.getMinorVersion();
-        } catch (SQLException | RuntimeException e) {
+        } catch (IOException | SQLException | URISyntaxException | RuntimeException e) {
             return "unknown";
         }
     }

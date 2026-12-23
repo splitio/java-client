@@ -4,7 +4,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Paths;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Configuration of large segments. Build it with {@link #builder()} and pass it to
@@ -12,7 +11,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class LargeSegmentsConfig {
     private static final Logger LOG = LoggerFactory.getLogger(LargeSegmentsConfig.class);
-    private static final AtomicBoolean INVALID_FULL_CHECK_INTERVAL_WARNED = new AtomicBoolean();
 
     /** In-memory engine identifier. */
     public static final String ENGINE_MEMORY = "memory";
@@ -119,6 +117,7 @@ public final class LargeSegmentsConfig {
         private int _maxConcurrentFetches = DEFAULT_MAX_CONCURRENT_FETCHES;
         private Verification _verification = DEFAULT_VERIFICATION;
         private int _fullCheckInterval = DEFAULT_FULL_CHECK_INTERVAL;
+        private boolean _fullCheckIntervalWarningIssued;
         private boolean _preferSqliteArtifact = DEFAULT_PREFER_SQLITE_ARTIFACT;
 
         /**
@@ -208,9 +207,10 @@ public final class LargeSegmentsConfig {
                 throw new IllegalArgumentException("largeSegments verification must be QUICK or FULL");
             }
             if (_fullCheckInterval <= 0) {
-                if (INVALID_FULL_CHECK_INTERVAL_WARNED.compareAndSet(false, true)) {
+                if (!_fullCheckIntervalWarningIssued) {
                     LOG.warn("largeSegments fullCheckInterval must be positive; using default {}",
                             DEFAULT_FULL_CHECK_INTERVAL);
+                    _fullCheckIntervalWarningIssued = true;
                 }
                 _fullCheckInterval = DEFAULT_FULL_CHECK_INTERVAL;
             }

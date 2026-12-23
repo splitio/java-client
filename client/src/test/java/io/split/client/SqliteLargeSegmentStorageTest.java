@@ -530,6 +530,7 @@ public class SqliteLargeSegmentStorageTest {
         }
         Assert.assertNotNull(_storage.commitToken("segment-0"));
         Assert.assertNull(_storage.commitToken("segment-overflow"));
+        Assert.assertTrue(_storage.isCapacityExceeded(null, "segment-overflow"));
     }
 
     /** Verifies default storage capabilities preserve existing implementations. */
@@ -630,9 +631,8 @@ public class SqliteLargeSegmentStorageTest {
         }
     }
 
-    private static String expectedDriverVersion() throws Exception {
-        return DriverManager.getDriver("jdbc:sqlite:").getMajorVersion() + "."
-                + DriverManager.getDriver("jdbc:sqlite:").getMinorVersion();
+    private static String expectedDriverVersion() {
+        return "3.55.0.0";
     }
 
     private static void execute(Path database, String sql) throws Exception {
