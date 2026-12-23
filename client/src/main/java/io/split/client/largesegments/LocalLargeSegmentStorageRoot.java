@@ -34,7 +34,7 @@ final class LocalLargeSegmentStorageRoot {
     private static final String STATE = "state.json";
     private static final String SEGMENTS = "segments";
     private static final int MAX_STATE_SEGMENTS = 10000;
-    private static final Logger _log = LoggerFactory.getLogger(LocalLargeSegmentStorageRoot.class);
+    private static final Logger LOG = LoggerFactory.getLogger(LocalLargeSegmentStorageRoot.class);
 
     private final Path _root;
     private final boolean _enabled;
@@ -205,7 +205,7 @@ final class LocalLargeSegmentStorageRoot {
             try {
                 wipeSegments();
             } catch (IOException wipeFailure) {
-                _log.warn("Unable to wipe large-segment state; using an empty state", wipeFailure);
+                LOG.warn("Unable to wipe large-segment state; using an empty state", wipeFailure);
             }
             return new State(0, Instant.now(clock).toString(), Collections.emptyMap());
         }

@@ -264,7 +264,10 @@ public class LocalLargeSegmentStorageRootTest {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (System.nanoTime() < deadline) {
             if (Files.exists(signal)) {
-                return new String(Files.readAllBytes(signal), StandardCharsets.UTF_8).trim();
+                String content = new String(Files.readAllBytes(signal), StandardCharsets.UTF_8).trim();
+                if (!content.isEmpty()) {
+                    return content;
+                }
             }
             if (!process.isAlive()) {
                 throw new AssertionError("External JVM exited before acquiring the lock: "
