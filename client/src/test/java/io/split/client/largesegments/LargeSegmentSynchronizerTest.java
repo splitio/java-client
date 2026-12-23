@@ -990,6 +990,10 @@ public class LargeSegmentSynchronizerTest {
     /** Covers externalTriggerDuringFinalRetryIsNotDiscarded. */
     @Test
     public void externalTriggerDuringFinalRetryIsNotDiscarded() throws Exception {
+        Logger logger = Logger.getLogger(LargeSegmentSynchronizer.class);
+        StringWriter output = new StringWriter();
+        WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        logger.addAppender(appender);
         CountDownLatch finalAttemptStarted = new CountDownLatch(1);
         CountDownLatch releaseFinalAttempt = new CountDownLatch(1);
         try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(1), upperBound -> 1)) {
@@ -1018,7 +1022,11 @@ public class LargeSegmentSynchronizerTest {
             releaseFinalAttempt.countDown();
 
             await(() -> requests.get() >= 11);
+            Assert.assertTrue(output.toString().contains("starting queued trigger"));
+            Assert.assertFalse(output.toString().contains("pausing retries until the next trigger"));
         } finally {
+            logger.removeAppender(appender);
+            appender.close();
             releaseFinalAttempt.countDown();
         }
     }

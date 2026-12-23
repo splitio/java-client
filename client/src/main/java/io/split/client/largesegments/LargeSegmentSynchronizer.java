@@ -680,11 +680,17 @@ public final class LargeSegmentSynchronizer {
             } else {
                 slot._consecutiveRetries++;
                 if (slot._consecutiveRetries >= MAX_CONSECUTIVE_RETRIES) {
-                    LOG.error("Large segment {} reached {} consecutive failures; pausing retries until the next trigger; "
-                                    + "last operation={}, reason={}, status={}, causeTypes={}", slot._name, MAX_CONSECUTIVE_RETRIES,
-                            outcome._operation, outcome._reason, outcome._statusCode, safeCauseTypes(outcome._cause));
                     if (slot._pending != null) {
+                        LOG.error("Large segment {} reached {} consecutive failures; starting queued trigger; "
+                                        + "last operation={}, reason={}, status={}, causeTypes={}", slot._name,
+                                MAX_CONSECUTIVE_RETRIES, outcome._operation, outcome._reason, outcome._statusCode,
+                                safeCauseTypes(outcome._cause));
                         startSlotIfIdle(slot);
+                    } else {
+                        LOG.error("Large segment {} reached {} consecutive failures; pausing retries until the next trigger; "
+                                        + "last operation={}, reason={}, status={}, causeTypes={}", slot._name,
+                                MAX_CONSECUTIVE_RETRIES, outcome._operation, outcome._reason, outcome._statusCode,
+                                safeCauseTypes(outcome._cause));
                     }
                     return;
                 }
