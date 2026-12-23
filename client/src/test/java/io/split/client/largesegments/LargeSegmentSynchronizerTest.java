@@ -424,7 +424,7 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
-    /** Covers rfdNotFoundRetriesAtPollingCadenceWithoutStateChange. */
+    /** Covers bounded 404 retries followed by recovery through an external trigger. */
     @Test
     public void rfdNotFoundRetriesAtPollingCadenceWithoutStateChange() throws Exception {
         try (Fixture fixture = new Fixture(50)) {
@@ -437,6 +437,10 @@ public class LargeSegmentSynchronizerTest {
                 }
             });
             fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> requestTimes.size() >= 10);
+            Thread.sleep(100);
+            Assert.assertEquals(10, requestTimes.size());
+            fixture.synchronizer.sweep();
             await(() -> requestTimes.size() >= 11);
             Assert.assertTrue(TimeUnit.NANOSECONDS.toMillis(requestTimes.get(1) - requestTimes.get(0)) >= 30);
             Assert.assertTrue(TimeUnit.NANOSECONDS.toMillis(requestTimes.get(2) - requestTimes.get(1)) >= 30);

@@ -763,6 +763,22 @@ public final class LargeSegmentSynchronizer {
             }
 
             long delayMs = _pollingIntervalMs;
+            slot._consecutiveRetries++;
+            if (slot._consecutiveRetries >= MAX_CONSECUTIVE_RETRIES) {
+                if (slot._pending != null) {
+                    LOG.error("Large segment {} reached {} consecutive failures; starting queued trigger; "
+                                    + "last operation={}, reason={}, status={}, causeTypes={}", slot._name,
+                            MAX_CONSECUTIVE_RETRIES, outcome._operation, outcome._reason, outcome._statusCode,
+                            safeCauseTypes(outcome._cause));
+                    startSlotIfIdle(slot);
+                } else {
+                    LOG.error("Large segment {} reached {} consecutive failures; pausing retries until the next trigger; "
+                                    + "last operation={}, reason={}, status={}, causeTypes={}", slot._name,
+                            MAX_CONSECUTIVE_RETRIES, outcome._operation, outcome._reason, outcome._statusCode,
+                            safeCauseTypes(outcome._cause));
+                }
+                return;
+            }
             if (outcome._kind == OutcomeKind.RFD_NOT_FOUND) {
                 delayMs = Math.min(_pollingIntervalMs, _jitter.applyAsLong(slot._backoff.interval()));
                 if (_notFoundLogged.add(slot._name)) {
@@ -770,22 +786,6 @@ public final class LargeSegmentSynchronizer {
                             slot._name);
                 }
             } else {
-                slot._consecutiveRetries++;
-                if (slot._consecutiveRetries >= MAX_CONSECUTIVE_RETRIES) {
-                    if (slot._pending != null) {
-                        LOG.error("Large segment {} reached {} consecutive failures; starting queued trigger; "
-                                        + "last operation={}, reason={}, status={}, causeTypes={}", slot._name,
-                                MAX_CONSECUTIVE_RETRIES, outcome._operation, outcome._reason, outcome._statusCode,
-                                safeCauseTypes(outcome._cause));
-                        startSlotIfIdle(slot);
-                    } else {
-                        LOG.error("Large segment {} reached {} consecutive failures; pausing retries until the next trigger; "
-                                        + "last operation={}, reason={}, status={}, causeTypes={}", slot._name,
-                                MAX_CONSECUTIVE_RETRIES, outcome._operation, outcome._reason, outcome._statusCode,
-                                safeCauseTypes(outcome._cause));
-                    }
-                    return;
-                }
                 long backoffDelay = _jitter.applyAsLong(slot._backoff.interval());
                 delayMs = outcome._retryAfterMs == null
                         ? backoffDelay
