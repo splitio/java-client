@@ -43,6 +43,7 @@ import java.util.zip.GZIPOutputStream;
 /** Tests verified content downloads, bounded buffering, retry metadata, and failure containment. */
 public class LargeSegmentContentClientTest {
 
+    /** Verifies gzip verification and consumption by the real in-memory storage. */
     @Test
     public void gzipSnapshotIsVerifiedAndConsumedByStorage() throws Exception {
         byte[] gzip = gzip("a\nb\n");
@@ -73,6 +74,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies gzip detection and content integrity across one-byte reads. */
     @Test
     public void oneByteChunksPreserveGzipDetectionAndContent() throws Exception {
         byte[] gzip = gzip("chunked-content");
@@ -91,6 +93,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies fragmented reads are coalesced into bounded chunks. */
     @Test
     public void fragmentedReadsAreCoalescedIntoFixedSizeChunks() throws Exception {
         byte[] content = new byte[8192 + 100];
@@ -111,6 +114,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies HTTP failures do not allocate memory from an untrusted declared size. */
     @Test
     public void largeDeclaredSizeOnHttpFailureDoesNotAllocateContent() throws Exception {
         byte[] content = bytes("ignored");
@@ -127,6 +131,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies uncompressed content returns its verified bytes. */
     @Test
     public void uncompressedContentReturnsVerifiedBytes() throws Exception {
         byte[] content = "a\nb\n".getBytes(StandardCharsets.UTF_8);
@@ -143,6 +148,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies content is discarded when actual and declared sizes differ. */
     @Test
     public void sizeMismatchDiscardsContent() throws Exception {
         byte[] content = bytes("short");
@@ -159,6 +165,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies oversized bodies stop at the first excess chunk and close the response. */
     @Test
     public void oversizedBodyStopsAfterFirstExcessChunk() throws Exception {
         AtomicInteger reads = new AtomicInteger();
@@ -188,6 +195,7 @@ public class LargeSegmentContentClientTest {
         Assert.assertEquals(1, closed.get());
     }
 
+    /** Verifies negative and above-array declared sizes fail before HTTP. */
     @Test
     public void invalidDeclaredSizesFailBeforeRequest() throws Exception {
         byte[] content = bytes("content");
@@ -207,6 +215,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies absent sizes allow bounded pre-rollout content. */
     @Test
     public void absentSizeAllowsPreRolloutBodyWithinUndeclaredLimit() throws Exception {
         byte[] content = bytes("pre-rollout");
@@ -225,6 +234,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies declared zero remains distinct from an absent size. */
     @Test
     public void declaredZeroStillRejectsNonemptyPreRolloutBody() throws Exception {
         byte[] content = bytes("pre-rollout");
@@ -243,6 +253,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies absent-size content has an independent safety limit. */
     @Test
     public void absentSizeHasSeparateSafetyLimit() throws Exception {
         byte[] content = bytes("abc");
@@ -263,6 +274,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies declared content above the memory cap fails before HTTP. */
     @Test
     public void declaredSizeAboveMemoryCapFailsBeforeRequest() throws Exception {
         byte[] content = bytes("abc");
@@ -282,6 +294,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies compressed content without a hash is rejected before HTTP. */
     @Test
     public void compressedContentWithoutHashIsMalformedBeforeRequest() throws Exception {
         byte[] content = gzip("content");
@@ -298,6 +311,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies content is discarded when its digest differs from the declared hash. */
     @Test
     public void hashMismatchDiscardsContent() throws Exception {
         byte[] content = bytes("content");
@@ -314,6 +328,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies gzip magic detection rejects both compression mismatches. */
     @Test
     public void compressionSniffChecksBothDirections() throws Exception {
         byte[] plain = bytes("plain");
@@ -335,6 +350,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies unsupported compression values are rejected before HTTP. */
     @Test
     public void unsupportedCompressionIsRejectedWithoutRequest() throws Exception {
         byte[] content = bytes("content");
@@ -351,6 +367,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies malformed gzip headers produce a format mismatch. */
     @Test
     public void malformedGzipHeaderIsFormatMismatch() throws Exception {
         byte[] malformed = {0x1f, (byte) 0x8b, 0};
@@ -366,6 +383,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies pre-rollout files skip hash and sniff checks but enforce declared size. */
     @Test
     public void preRolloutSkipsHashAndSniffButStillChecksSize() throws Exception {
         byte[] gzip = gzip("pre-rollout");
@@ -390,6 +408,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies truncated downloads are retryable and expose no partial content. */
     @Test
     public void truncatedBodyIsRetryableAndReturnsNoContent() throws Exception {
         byte[] content = gzip("a\nb\n");
@@ -409,6 +428,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies missing content produces a typed not-found outcome. */
     @Test
     public void contentNotFoundHasTypedOutcome() throws Exception {
         byte[] content = bytes("ignored");
@@ -423,6 +443,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies cancellation between chunks discards partial content. */
     @Test
     public void cancellationCallbackFailureDoesNotEscapeOrCallHttp() throws Exception {
         byte[] content = bytes("content");
@@ -502,6 +523,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies HTTP outcomes preserve status and Retry-After metadata. */
     @Test
     public void httpOutcomesPreserveRetryMetadata() throws Exception {
         byte[] content = bytes("content");
@@ -548,6 +570,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies a second unauthorized response is terminal after token refresh. */
     @Test
     public void secondUnauthorizedIsTerminalFailure() throws Exception {
         byte[] content = bytes("content");
@@ -572,6 +595,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies authentication failures retain their retryability classification. */
     @Test
     public void authFailuresPreserveRetryability() throws Exception {
         byte[] content = bytes("content");
@@ -593,6 +617,7 @@ public class LargeSegmentContentClientTest {
         Assert.assertNotNull(terminal.cause());
     }
 
+    /** Verifies loopback HTTP covers the full IPv4 range and expanded IPv6 addresses. */
     @Test
     public void loopbackHttpRecognizesFullIpv4RangeAndExpandedIpv6() throws Exception {
         byte[] content = bytes("content");
@@ -608,6 +633,7 @@ public class LargeSegmentContentClientTest {
         Mockito.verifyZeroInteractions(apache);
     }
 
+    /** Verifies valid-hash truncated gzip cannot commit partial storage state. */
     @Test
     public void validHashTruncatedGzipCannotCommitPartialStorage() throws Exception {
         byte[] gzip = gzip("a\nb\n");
@@ -631,6 +657,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies unroutable URLs are non-retryable and never requested. */
     @Test
     public void unroutableUrlsAreNonRetryableAndNeverRequested() throws Exception {
         byte[] content = bytes("content");
