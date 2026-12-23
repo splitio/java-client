@@ -11,6 +11,7 @@ import java.io.ByteArrayInputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PushbackInputStream;
 import java.io.SequenceInputStream;
 import java.net.URI;
 import java.security.MessageDigest;
@@ -24,6 +25,10 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
 import java.util.zip.GZIPInputStream;
+import java.util.zip.CRC32;
+import java.util.zip.DataFormatException;
+import java.util.zip.Inflater;
+import java.util.zip.ZipException;
 
 /** Downloads and verifies large-segment content without leaking network or callback failures to callers. */
 public final class LargeSegmentContentClient {
@@ -174,12 +179,7 @@ public final class LargeSegmentContentClient {
             try {
                 InputStream stream = newContentStream(contentChunks);
                 if (file.compression == COMPRESSION_GZIP) {
-                    try (InputStream validation = new GZIPInputStream(stream)) {
-                        byte[] discard = new byte[BUFFER_SIZE];
-                        while (validation.read(discard) != -1) {
-                            // Validate the complete gzip stream without retaining decompressed content.
-                        }
-                    }
+                    validateGzip(contentChunks);
                     stream = new GZIPInputStream(newContentStream(contentChunks));
                 }
                 return new LargeSegmentContentResult.Success(stream, contentChunks.size());
@@ -226,6 +226,142 @@ public final class LargeSegmentContentClient {
 
     private static boolean hasDeclaredSize(LargeSegmentDefinitionV2.File file) {
         return !(file instanceof LargeSegmentContentFile) || ((LargeSegmentContentFile) file).sizePresent();
+    }
+
+    private static void validateGzip(List<byte[]> contentChunks) throws IOException {
+        try (PushbackInputStream input = new PushbackInputStream(newContentStream(contentChunks), BUFFER_SIZE)) {
+            boolean memberRead = false;
+            while (true) {
+                int first = input.read();
+                if (first < 0) {
+                    if (memberRead) {
+                        return;
+                    }
+                    throw new EOFException();
+                }
+                int second = input.read();
+                if (second < 0) {
+                    throw new EOFException();
+                }
+                if (first != 0x1f || second != 0x8b) {
+                    throw new ZipException("Trailing data after gzip member");
+                }
+                memberRead = true;
+                readGzipHeader(input);
+                inflateMember(input);
+            }
+        }
+    }
+
+    private static void readGzipHeader(InputStream input) throws IOException {
+        int method = input.read();
+        int flags = input.read();
+        if (method != 8 || (flags & 0xe0) != 0) {
+            throw new ZipException("Invalid gzip header");
+        }
+        skipFully(input, 6);
+        if ((flags & 4) != 0) {
+            byte[] lengthBytes = new byte[2];
+            readFully(input, lengthBytes, 0, lengthBytes.length);
+            int length = (lengthBytes[0] & 0xff) | ((lengthBytes[1] & 0xff) << 8);
+            skipFully(input, length);
+        }
+        if ((flags & 8) != 0) {
+            skipZeroTerminated(input);
+        }
+        if ((flags & 16) != 0) {
+            skipZeroTerminated(input);
+        }
+        if ((flags & 2) != 0) {
+            skipFully(input, 2);
+        }
+    }
+
+    private static void inflateMember(PushbackInputStream input) throws IOException {
+        Inflater inflater = new Inflater(true);
+        CRC32 crc = new CRC32();
+        byte[] compressed = new byte[BUFFER_SIZE];
+        byte[] output = new byte[BUFFER_SIZE];
+        int compressedCount = 0;
+        long size = 0;
+        try {
+            while (!inflater.finished()) {
+                if (inflater.needsDictionary()) {
+                    throw new ZipException("Gzip deflate stream requires a dictionary");
+                }
+                if (inflater.needsInput()) {
+                    compressedCount = input.read(compressed);
+                    if (compressedCount < 0) {
+                        throw new EOFException();
+                    }
+                    inflater.setInput(compressed, 0, compressedCount);
+                }
+                int produced = inflater.inflate(output);
+                if (produced > 0) {
+                    crc.update(output, 0, produced);
+                    size = (size + produced) & 0xffffffffL;
+                } else if (!inflater.finished() && !inflater.needsInput() && !inflater.needsDictionary()) {
+                    throw new ZipException("Gzip deflate stream made no progress");
+                }
+            }
+            int remaining = inflater.getRemaining();
+            if (remaining > 0) {
+                input.unread(compressed, compressedCount - remaining, remaining);
+            }
+        } catch (DataFormatException e) {
+            ZipException failure = new ZipException("Invalid gzip deflate stream");
+            failure.initCause(e);
+            throw failure;
+        } finally {
+            inflater.end();
+        }
+        long expectedCrc = readLittleEndianInt(input);
+        long expectedSize = readLittleEndianInt(input);
+        if (crc.getValue() != expectedCrc || size != expectedSize) {
+            throw new ZipException("Gzip trailer mismatch");
+        }
+    }
+
+    private static long readLittleEndianInt(InputStream input) throws IOException {
+        byte[] bytes = new byte[4];
+        readFully(input, bytes, 0, bytes.length);
+        return (bytes[0] & 0xffL) | ((bytes[1] & 0xffL) << 8)
+                | ((bytes[2] & 0xffL) << 16) | ((bytes[3] & 0xffL) << 24);
+    }
+
+    private static void skipZeroTerminated(InputStream input) throws IOException {
+        int value;
+        do {
+            value = input.read();
+            if (value < 0) {
+                throw new EOFException();
+            }
+        } while (value != 0);
+    }
+
+    private static void skipFully(InputStream input, int count) throws IOException {
+        byte[] buffer = new byte[Math.min(BUFFER_SIZE, Math.max(1, count))];
+        int remaining = count;
+        while (remaining > 0) {
+            int read = input.read(buffer, 0, Math.min(buffer.length, remaining));
+            if (read < 0) {
+                throw new EOFException();
+            }
+            remaining -= read;
+        }
+    }
+
+    private static void readFully(InputStream input, byte[] buffer, int offset, int length) throws IOException {
+        int position = offset;
+        int remaining = length;
+        while (remaining > 0) {
+            int read = input.read(buffer, position, remaining);
+            if (read < 0) {
+                throw new EOFException();
+            }
+            position += read;
+            remaining -= read;
+        }
     }
 
     private static InputStream newContentStream(List<byte[]> contentChunks) {
