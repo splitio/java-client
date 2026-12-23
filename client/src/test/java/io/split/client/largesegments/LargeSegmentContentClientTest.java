@@ -671,6 +671,61 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies all valid concatenated gzip members are consumed exactly once. */
+    @Test
+    public void concatenatedGzipMembersAreValidatedAndConsumed() throws Exception {
+        byte[] content = concat(gzip("a\n"), gzip("b\n"));
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(content)));
+            LargeSegmentContentResult.Success result = (LargeSegmentContentResult.Success) client(server, apache)
+                    .download(file(server.url("/content").uri(), content, 1, hash(content)));
+
+            try (InputStream stream = result.decompressingStream()) {
+                Assert.assertEquals("a\nb\n", new String(bytes(stream), StandardCharsets.UTF_8));
+            }
+            server.shutdown();
+        }
+    }
+
+    /** Verifies a truncated later gzip member is retryable and never reaches storage. */
+    @Test
+    public void truncatedSecondGzipMemberIsRetryable() throws Exception {
+        byte[] second = gzip("b\n");
+        byte[] content = concat(gzip("a\n"), Arrays.copyOf(second, second.length - 4));
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(content)));
+            LargeSegmentContentResult.RetryableError result = (LargeSegmentContentResult.RetryableError)
+                    client(server, apache).download(file(server.url("/content").uri(), content, 1, hash(content)));
+            InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
+
+            Assert.assertEquals("network", result.reason());
+            Assert.assertTrue(result.cause() instanceof EOFException);
+            Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                    storage.contains("segment", "a").state());
+            server.shutdown();
+        }
+    }
+
+    /** Verifies non-gzip trailing bytes after a valid member are rejected as format mismatch. */
+    @Test
+    public void trailingBytesAfterGzipMemberAreFormatMismatch() throws Exception {
+        byte[] content = concat(gzip("a\n"), bytes("trailing"));
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(content)));
+            LargeSegmentContentResult.Failure result = (LargeSegmentContentResult.Failure) client(server, apache)
+                    .download(file(server.url("/content").uri(), content, 1, hash(content)));
+            InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
+
+            Assert.assertEquals(LargeSegmentContentClient.FORMAT_MISMATCH, result.reason());
+            Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                    storage.contains("segment", "a").state());
+            server.shutdown();
+        }
+    }
+
     /** Verifies unroutable URLs are non-retryable and never requested. */
     @Test
     public void unroutableUrlsAreNonRetryableAndNeverRequested() throws Exception {
@@ -722,6 +777,20 @@ public class LargeSegmentContentClientTest {
 
     private static String hash(byte[] content) throws Exception {
         return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(content));
+    }
+
+    private static byte[] concat(byte[]... values) {
+        int length = 0;
+        for (byte[] value : values) {
+            length += value.length;
+        }
+        byte[] result = new byte[length];
+        int offset = 0;
+        for (byte[] value : values) {
+            System.arraycopy(value, 0, result, offset, value.length);
+            offset += value.length;
+        }
+        return result;
     }
 
     private static byte[] gzip(String value) throws IOException {
