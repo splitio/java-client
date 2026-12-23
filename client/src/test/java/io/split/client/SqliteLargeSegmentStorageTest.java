@@ -502,6 +502,60 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertEquals(1, result.changeNumber());
     }
 
+    /** Verifies stream close failures cannot delete a newly committed or previous live generation. */
+    @Test
+    public void closeFailureDoesNotDeleteLiveGeneration() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        Path previous = onlyDatabase();
+
+        LargeSegmentProducerStorage.ApplyResult snapshot = _storage.applySnapshot(_storage.commitToken("segment"),
+                "segment", 1, 2, 1, failingClose(stream("b\n")));
+        Assert.assertTrue(snapshot instanceof LargeSegmentProducerStorage.Error);
+        Assert.assertTrue(Files.exists(previous));
+        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+
+        LargeSegmentProducerStorage.ApplyResult adopted = _storage.adoptFile(_storage.commitToken("segment"),
+                "segment", 1, 2, 1, failingClose(Files.newInputStream(previous)));
+        Assert.assertTrue(adopted instanceof LargeSegmentProducerStorage.Error);
+        Assert.assertTrue(Files.exists(previous));
+        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+        Assert.assertEquals(previous, onlyDatabase());
+    }
+
+    /** Verifies artifacts with non-BINARY key collation are rejected in quick mode. */
+    @Test
+    public void adoptFileRejectsNoCaseCollation() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        Path database = folder.newFile("nocase.sqlite").toPath();
+        execute(database, "PRAGMA application_id = 1179469105");
+        execute(database, "PRAGMA user_version = 1");
+        execute(database, "CREATE TABLE keys (key TEXT NOT NULL PRIMARY KEY COLLATE NOCASE) WITHOUT ROWID");
+
+        LargeSegmentProducerStorage.ApplyResult result = _storage.adoptFile(_storage.commitToken("segment"),
+                "segment", -1, 1, 0, Files.newInputStream(database));
+
+        assertInvalid(result, "sqlite_schema");
+    }
+
+    /** Verifies oversized persisted counts are rejected with a recoverable not-ready state. */
+    @Test
+    public void oversizedPersistedCountIsNotRecovered() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        Path state = _root.path().resolve("state.json");
+        String json = new String(Files.readAllBytes(state), StandardCharsets.UTF_8);
+        Files.write(state, json.replace("\"keys\":1", "\"keys\":2147483648")
+                .getBytes(StandardCharsets.UTF_8));
+        _storage.close();
+        _root.close();
+
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                _storage.contains("segment", "a").state());
+    }
+
     /** Verifies null segment names never escape as unchecked host exceptions. */
     @Test
     public void nullNamesAreContained() throws Exception {
@@ -656,6 +710,16 @@ public class SqliteLargeSegmentStorageTest {
     private static void assertInvalid(LargeSegmentProducerStorage.ApplyResult result, String reason) {
         Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Invalid);
         Assert.assertEquals(reason, ((LargeSegmentProducerStorage.Invalid) result).reason());
+    }
+
+    private static InputStream failingClose(InputStream input) {
+        return new java.io.FilterInputStream(input) {
+            @Override
+            public void close() throws IOException {
+                super.close();
+                throw new IOException("test close failure");
+            }
+        };
     }
 
     private static InputStream failingInput(boolean failOnClose) {

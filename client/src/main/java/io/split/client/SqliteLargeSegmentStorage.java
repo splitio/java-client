@@ -11,10 +11,8 @@ import org.slf4j.LoggerFactory;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
-import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URISyntaxException;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
@@ -37,9 +35,8 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
-import java.util.jar.JarFile;
-import java.util.jar.Manifest;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -76,6 +73,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private volatile boolean _initialized;
     private volatile boolean _closed;
     private volatile boolean _engineMissing;
+    private volatile String _lastInitializationDiagnostic;
     private LocalLargeSegmentStorageRoot _root;
 
     SqliteLargeSegmentStorage(Supplier<LocalLargeSegmentStorageRoot> rootSupplier, TokenSource tokens,
@@ -200,8 +198,10 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             return new StaleCommit();
         }
         Path directory = nextGenerationDirectory(name, targetCn);
-        try (InputStream input = stream) {
-            buildSnapshot(directory, input, k);
+        try {
+            try (InputStream input = stream) {
+                buildSnapshot(directory, input, k);
+            }
             return commit(start, expectedStartCn, directory, targetCn, (int) k);
         } catch (InvalidContentException e) {
             deleteRecursively(directory);
@@ -230,13 +230,15 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         }
         Path directory = nextGenerationDirectory(name, targetCn);
         Path file = directory.resolve("keys.sqlite");
-        try (InputStream input = stream) {
-            Files.createDirectories(directory);
-            Files.copy(input, file, StandardCopyOption.REPLACE_EXISTING);
-            String error = validateArtifact(file, (int) k);
-            if (error != null) {
-                deleteRecursively(directory);
-                return new Invalid(error);
+        try {
+            try (InputStream input = stream) {
+                Files.createDirectories(directory);
+                Files.copy(input, file, StandardCopyOption.REPLACE_EXISTING);
+                String error = validateArtifact(file, (int) k);
+                if (error != null) {
+                    deleteRecursively(directory);
+                    return new Invalid(error);
+                }
             }
             return commit(start, expectedStartCn, directory, targetCn, (int) k);
         } catch (IOException | SQLException | RuntimeException e) {
@@ -415,15 +417,26 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 }
                 Grant grant = _tokens.current();
                 if (!_root.initializeAfterAuth(grant.envId(), SplitClientConfig.splitSdkVersion, _clock)) {
+                    initializationFailed("root_initialize", null);
                     return false;
                 }
                 loadState();
+                _lastInitializationDiagnostic = null;
                 _initialized = true;
                 return true;
             } catch (IOException | RuntimeException e) {
-                LOG.warn("Unable to initialize large-segment SQLite storage", e);
+                initializationFailed("initialization", e);
                 return false;
             }
+        }
+    }
+
+    private void initializationFailed(String operation, Throwable error) {
+        String cause = error == null ? "none" : error.getClass().getSimpleName();
+        String diagnostic = operation + ":" + cause;
+        if (!diagnostic.equals(_lastInitializationDiagnostic)) {
+            LOG.warn("Unable to initialize large-segment SQLite storage during {} (cause={})", operation, cause);
+            _lastInitializationDiagnostic = diagnostic;
         }
     }
 
@@ -439,6 +452,8 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 _buildCounter.set(saved.store.build);
             }
             if (saved.keys > Integer.MAX_VALUE) {
+                LOG.warn("Ignoring large segment {} generation {} because persisted key count {} exceeds the maximum",
+                        entry.getKey(), saved.store.build, saved.keys);
                 continue;
             }
             if (saved.cn >= 0 && saved.keys > 0) {
@@ -667,20 +682,28 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     }
 
     private boolean hasKeysSchema(Statement statement) throws SQLException {
+        String createSql;
         try (ResultSet table = statement.executeQuery(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'keys'")) {
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'keys'")) {
             if (!table.next()) {
                 return false;
             }
+            createSql = table.getString(1);
         }
+        boolean textKey = false;
         try (ResultSet columns = statement.executeQuery("PRAGMA table_info(keys)")) {
             while (columns.next()) {
-                if ("key".equals(columns.getString("name"))) {
-                    return true;
+                if ("key".equals(columns.getString("name")) && "TEXT".equalsIgnoreCase(columns.getString("type"))) {
+                    textKey = true;
+                    break;
                 }
             }
+        }
+        if (!textKey || createSql == null) {
             return false;
         }
+        String normalized = createSql.toUpperCase(java.util.Locale.ROOT);
+        return !normalized.contains("COLLATE") || normalized.contains("COLLATE BINARY");
     }
 
     private boolean persistState() {
@@ -836,24 +859,28 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private static String sqliteDriverVersion() {
         try {
             Driver driver = DriverManager.getDriver("jdbc:sqlite:");
-            java.net.URL location = driver.getClass().getProtectionDomain().getCodeSource().getLocation();
-            if ("file".equals(location.getProtocol())) {
-                try (JarFile jar = new JarFile(new File(location.toURI()))) {
-                    Manifest manifest = jar.getManifest();
-                    if (manifest != null) {
-                        String version = manifest.getMainAttributes().getValue("Bundle-Version");
-                        if (version == null) {
-                            version = manifest.getMainAttributes().getValue("Implementation-Version");
-                        }
-                        if (version != null && !version.isEmpty()) {
-                            return version;
-                        }
-                    }
-                }
+            String version = readDriverVersion(driver, "/sqlite-jdbc.properties");
+            if (version == null) {
+                version = readDriverVersion(driver, "/META-INF/maven/org.xerial/sqlite-jdbc/pom.properties");
             }
-            return driver.getMajorVersion() + "." + driver.getMinorVersion();
-        } catch (IOException | SQLException | URISyntaxException | RuntimeException e) {
+            if (version == null) {
+                version = driver.getClass().getPackage().getImplementationVersion();
+            }
+            return version == null || version.isEmpty()
+                    ? driver.getMajorVersion() + "." + driver.getMinorVersion() : version;
+        } catch (IOException | SQLException | RuntimeException e) {
             return "unknown";
+        }
+    }
+
+    private static String readDriverVersion(Driver driver, String resource) throws IOException {
+        try (InputStream input = driver.getClass().getResourceAsStream(resource)) {
+            if (input == null) {
+                return null;
+            }
+            Properties properties = new Properties();
+            properties.load(input);
+            return properties.getProperty("version");
         }
     }
 
@@ -1058,7 +1085,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             _context = file.getParent().getParent().getFileName() + "/" + file.getParent().getFileName();
             try {
                 _connection = connection;
-                _lookup = connection.prepareStatement("SELECT 1 FROM keys WHERE key = ?");
+                _lookup = connection.prepareStatement("SELECT 1 FROM keys WHERE key = ? COLLATE BINARY");
             } catch (SQLException | RuntimeException e) {
                 try {
                     connection.close();
