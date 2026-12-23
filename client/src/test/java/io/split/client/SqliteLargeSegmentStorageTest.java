@@ -487,6 +487,36 @@ public class SqliteLargeSegmentStorageTest {
         assertInvalid(result, "sqlite_schema");
     }
 
+    /** Verifies null segment names never escape as unchecked host exceptions. */
+    @Test
+    public void nullNamesAreContained() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY, _storage.contains(null, "a").state());
+        Assert.assertEquals(-1, _storage.changeNumber(null));
+        Assert.assertNull(_storage.commitToken(null));
+        Assert.assertFalse(_storage.canAdmit(null, 1));
+        Assert.assertTrue(_storage.applySnapshot(null, -1, 1, 1, stream("a\n"))
+                instanceof LargeSegmentProducerStorage.Invalid);
+        Assert.assertTrue(_storage.adoptFile(null, null, -1, 1, 1, stream("a\n"))
+                instanceof LargeSegmentProducerStorage.Invalid);
+        Assert.assertTrue(_storage.applyDeltaChain(null, -1, 1, Collections.emptyList())
+                instanceof LargeSegmentProducerStorage.Invalid);
+        Assert.assertTrue(_storage.setEmpty(null, -1, 1) instanceof LargeSegmentProducerStorage.StaleCommit);
+        _storage.remove(null);
+        _storage.markCorrupt(null);
+    }
+
+    /** Verifies storage slots are capped and existing names remain usable at the cap. */
+    @Test
+    public void segmentSlotsAreBounded() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        for (int i = 0; i < 10_000; i++) {
+            Assert.assertNotNull(_storage.commitToken("segment-" + i));
+        }
+        Assert.assertNotNull(_storage.commitToken("segment-0"));
+        Assert.assertNull(_storage.commitToken("segment-overflow"));
+    }
+
     /** Runs the optional 1M-key smoke benchmark when explicitly enabled. */
     @Test
     public void smokeBenchmarkOneMillionKeys() throws Exception {

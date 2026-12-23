@@ -52,6 +52,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private static final int USER_VERSION = 1;
     private static final int PAGE_SIZE = 4096;
     private static final int MAX_KEY_BYTES = 250;
+    private static final int MAX_SEGMENTS = 10_000;
     private static final int READER_POOL_SIZE = 2;
     private static final byte[] SQLITE_HEADER = "SQLite format 3\0".getBytes(StandardCharsets.ISO_8859_1);
 
@@ -86,6 +87,9 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
 
     @Override
     public LookupResult contains(String name, String key) {
+        if (name == null) {
+            return new LookupResult(State.NOT_READY, -1, false);
+        }
         if (!ensureInitialized()) {
             return new LookupResult(State.NOT_READY, -1, false);
         }
@@ -119,6 +123,9 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
 
     @Override
     public long changeNumber(String name) {
+        if (name == null) {
+            return -1;
+        }
         AtomicReference<Generation> slot = _segments.get(name);
         Generation generation = slot == null ? null : slot.get();
         return generation == null || (generation._state != State.VALID && generation._state != State.EMPTY)
@@ -148,16 +155,19 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
 
     @Override
     public CommitToken commitToken(String name) {
-        if (!ensureInitialized()) {
+        if (name == null || !ensureInitialized()) {
             return null;
         }
         AtomicReference<Generation> slot = slot(name);
+        if (slot == null) {
+            return null;
+        }
         return new SqliteCommitToken(name, slot, slot.get());
     }
 
     @Override
     public boolean canAdmit(CommitToken token, String name, long k) {
-        return k >= 0 && commitStart(token) != null && !_closed;
+        return name != null && k >= 0 && commitStart(token) != null && !_closed;
     }
 
     @Override
@@ -168,6 +178,10 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     @Override
     public ApplyResult applySnapshot(CommitToken token, String name, long expectedStartCn, long targetCn, long k,
                                      InputStream stream) {
+        if (name == null) {
+            closeQuietly(null, stream);
+            return new Invalid(SNAPSHOT_INVALID);
+        }
         if (k < 0 || k > Integer.MAX_VALUE) {
             closeQuietly(name, stream);
             return new Invalid(SNAPSHOT_INVALID);
@@ -193,6 +207,10 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     @Override
     public ApplyResult adoptFile(CommitToken token, String name, long expectedStartCn, long targetCn, long k,
                               InputStream stream) {
+        if (name == null) {
+            closeQuietly(null, stream);
+            return new Invalid("sqlite_artifact_invalid");
+        }
         if (k < 0 || k > Integer.MAX_VALUE) {
             closeQuietly(name, stream);
             return new Invalid("sqlite_artifact_invalid");
@@ -227,6 +245,10 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     @Override
     public ApplyResult applyDeltaChain(CommitToken token, String name, long expectedStartCn, long targetCn,
                                        List<DeltaHop> orderedHops) {
+        if (name == null) {
+            closeHops(null, orderedHops);
+            return new Invalid(DELTA_INVALID);
+        }
         BuildStart start = commitStart(token);
         if (start == null || start._generation == null || start._generation._state != State.VALID
                 || start._generation._path == null) {
@@ -267,6 +289,9 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
 
     @Override
     public ApplyResult setEmpty(CommitToken token, String name, long expectedStartCn, long cn) {
+        if (name == null) {
+            return new StaleCommit();
+        }
         BuildStart start = commitStart(token);
         if (start == null) {
             return new StaleCommit();
@@ -288,6 +313,9 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
 
     @Override
     public void remove(String name) {
+        if (name == null) {
+            return;
+        }
         synchronized (_writerLock) {
             AtomicReference<Generation> removed = _segments.remove(name);
             if (removed != null) {
@@ -302,7 +330,9 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
 
     @Override
     public void markCorrupt(String name) {
-        markCorrupt(name, null);
+        if (name != null) {
+            markCorrupt(name, null);
+        }
     }
 
     private boolean markCorrupt(String name, Generation expected) {
@@ -649,9 +679,19 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         if (slot != null) {
             return slot;
         }
-        AtomicReference<Generation> created = new AtomicReference<>();
-        AtomicReference<Generation> existing = _segments.putIfAbsent(name, created);
-        return existing == null ? created : existing;
+        synchronized (_writerLock) {
+            slot = _segments.get(name);
+            if (slot != null) {
+                return slot;
+            }
+            if (_segments.size() >= MAX_SEGMENTS) {
+                LOG.error("Ignoring large segment {} because the {} segment storage cap was reached", name, MAX_SEGMENTS);
+                return null;
+            }
+            AtomicReference<Generation> created = new AtomicReference<>();
+            _segments.put(name, created);
+            return created;
+        }
     }
 
     private void retire(Generation generation) {
@@ -822,6 +862,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         private final int _keyCount;
         private final long _build;
         private final String _engineVersion;
+        private final Object _lock = new Object();
         private ReadPool _pool;
         private int _readers;
         private boolean _retired;
@@ -839,49 +880,58 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             return new Generation(State.EMPTY, cn, null, 0, 0, ENGINE_VERSION);
         }
 
-        private synchronized ReadPool beginRead() throws SQLException {
-            if (_retired) {
+        private ReadPool beginRead() throws SQLException {
+            synchronized (_lock) {
+                if (_retired) {
+                    return null;
+                }
+                if (_pool == null) {
+                    _pool = new ReadPool(_path);
+                }
+                _readers++;
+                return _pool;
+            }
+        }
+
+        private Path endRead() {
+            synchronized (_lock) {
+                _readers--;
+                if (_readers == 0 && _retired) {
+                    if (_pool != null) {
+                        _pool.close();
+                    }
+                    return _path == null ? null : _path.getParent();
+                }
                 return null;
             }
-            if (_pool == null) {
-                _pool = new ReadPool(_path);
-            }
-            _readers++;
-            return _pool;
         }
 
-        private synchronized Path endRead() {
-            _readers--;
-            if (_readers == 0 && _retired) {
+        private void close() {
+            synchronized (_lock) {
                 if (_pool != null) {
                     _pool.close();
                 }
-                return _path == null ? null : _path.getParent();
-            }
-            return null;
-        }
-
-        private synchronized void close() {
-            if (_pool != null) {
-                _pool.close();
             }
         }
 
-        private synchronized Path retire() {
-            _retired = true;
-            if (_readers == 0) {
-                if (_pool != null) {
-                    _pool.close();
+        private Path retire() {
+            synchronized (_lock) {
+                _retired = true;
+                if (_readers == 0) {
+                    if (_pool != null) {
+                        _pool.close();
+                    }
+                    return _path == null ? null : _path.getParent();
                 }
-                return _path == null ? null : _path.getParent();
+                return null;
             }
-            return null;
         }
     }
 
     private static final class ReadPool {
         private final List<PooledConnection> _connections = new ArrayList<>();
         private final AtomicInteger _next = new AtomicInteger();
+        private final Object _lock = new Object();
 
         private ReadPool(Path file) throws SQLException {
             for (int i = 0; i < READER_POOL_SIZE; i++) {
@@ -894,9 +944,11 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             return connection.contains(key);
         }
 
-        private synchronized void close() {
-            for (PooledConnection connection : _connections) {
-                connection.close();
+        private void close() {
+            synchronized (_lock) {
+                for (PooledConnection connection : _connections) {
+                    connection.close();
+                }
             }
         }
     }
@@ -904,29 +956,34 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private static final class PooledConnection {
         private final Connection _connection;
         private final PreparedStatement _lookup;
+        private final Object _lock = new Object();
 
         private PooledConnection(String url) throws SQLException {
             _connection = DriverManager.getConnection(url);
             _lookup = _connection.prepareStatement("SELECT 1 FROM keys WHERE key = ?");
         }
 
-        private synchronized boolean contains(String key) throws SQLException {
-            _lookup.setString(1, key);
-            try (ResultSet result = _lookup.executeQuery()) {
-                return result.next();
+        private boolean contains(String key) throws SQLException {
+            synchronized (_lock) {
+                _lookup.setString(1, key);
+                try (ResultSet result = _lookup.executeQuery()) {
+                    return result.next();
+                }
             }
         }
 
-        private synchronized void close() {
-            try {
-                _lookup.close();
-            } catch (SQLException ignored) {
-                // Best-effort cleanup.
-            }
-            try {
-                _connection.close();
-            } catch (SQLException ignored) {
-                // Best-effort cleanup.
+        private void close() {
+            synchronized (_lock) {
+                try {
+                    _lookup.close();
+                } catch (SQLException ignored) {
+                    // Best-effort cleanup.
+                }
+                try {
+                    _connection.close();
+                } catch (SQLException ignored) {
+                    // Best-effort cleanup.
+                }
             }
         }
     }
