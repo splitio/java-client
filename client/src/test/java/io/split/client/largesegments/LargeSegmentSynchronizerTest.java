@@ -535,8 +535,7 @@ public class LargeSegmentSynchronizerTest {
     /** Covers shutdownDuringDownloadDoesNotThrowOrScheduleMoreWork. */
     @Test
     public void shutdownDuringDownloadDoesNotThrowOrScheduleMoreWork() throws Exception {
-        Fixture fixture = new Fixture(10000);
-        try {
+        try (Fixture fixture = new Fixture(10000)) {
             CountDownLatch contentStarted = new CountDownLatch(1);
             fixture.server.setDispatcher(new Dispatcher() {
                 @Override
@@ -557,8 +556,6 @@ public class LargeSegmentSynchronizerTest {
             Assert.assertEquals(requests, fixture.server.getRequestCount());
             Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
                     fixture.storage.contains("seg", "a").state());
-        } finally {
-            fixture.close();
         }
     }
 
