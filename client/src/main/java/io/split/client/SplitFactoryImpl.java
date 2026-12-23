@@ -195,7 +195,9 @@ public class SplitFactoryImpl implements SplitFactory {
     private final LargeSegmentHttpClient _largeSegmentHttpClient;
     private final LargeSegmentRfdClient _largeSegmentRfdClient;
     private final LargeSegmentSynchronizer _largeSegmentSynchronizer;
-    private final LocalLargeSegmentStorageRoot _largeSegmentStorageRoot;
+    private final String _largeSegmentStoragePath;
+    private LocalLargeSegmentStorageRoot _largeSegmentStorageRoot;
+    private boolean _largeSegmentStorageRootInitialized;
     private RequestDecorator _requestDecorator;
 
     // Constructor for standalone mode
@@ -364,7 +366,7 @@ public class SplitFactoryImpl implements SplitFactory {
             shutdown.setName("split-destroy-worker");
             Runtime.getRuntime().addShutdownHook(shutdown);
         }
-        _largeSegmentStorageRoot = openLocalStorageRoot(config);
+        _largeSegmentStoragePath = config.largeSegments().storagePath();
     }
 
     // Constructor for consumer mode
@@ -382,7 +384,7 @@ public class SplitFactoryImpl implements SplitFactory {
         _largeSegmentHttpClient = null;
         _largeSegmentRfdClient = null;
         _largeSegmentSynchronizer = null;
-        _largeSegmentStorageRoot = null;
+        _largeSegmentStoragePath = null;
 
         Metadata metadata = new Metadata(config.ipAddressEnabled(), SplitClientConfig.splitSdkVersion);
         _userStorageWrapper = new UserStorageWrapper(customStorageWrapper);
@@ -492,7 +494,7 @@ public class SplitFactoryImpl implements SplitFactory {
         _largeSegmentHttpClient = null;
         _largeSegmentRfdClient = null;
         _largeSegmentSynchronizer = null;
-        _largeSegmentStorageRoot = null;
+        _largeSegmentStoragePath = null;
         _telemetryStorageProducer = new NoopTelemetryStorage();
 
         SegmentCache segmentCache = new SegmentCacheInMemoryImpl();
@@ -617,16 +619,20 @@ public class SplitFactoryImpl implements SplitFactory {
         isTerminated = true;
     }
 
-    private static LocalLargeSegmentStorageRoot openLocalStorageRoot(SplitClientConfig config) {
-        String storagePath = config.largeSegments().storagePath();
-        if (storagePath == null) {
-            return null;
+    synchronized LocalLargeSegmentStorageRoot largeSegmentStorageRoot() {
+        if (_largeSegmentStorageRootInitialized || isTerminated || _largeSegmentStoragePath == null) {
+            return _largeSegmentStorageRoot;
         }
-        LocalLargeSegmentStorageRoot root = LocalLargeSegmentStorageRoot.open(Paths.get(storagePath));
-        if (!root.isEnabled()) {
-            _log.warn("Large-segment local storage is disabled for the configured storage path");
+        _largeSegmentStorageRootInitialized = true;
+        try {
+            _largeSegmentStorageRoot = LocalLargeSegmentStorageRoot.open(Paths.get(_largeSegmentStoragePath));
+            if (!_largeSegmentStorageRoot.isEnabled()) {
+                _log.warn("Large-segment local storage is disabled for the configured storage path");
+            }
+        } catch (RuntimeException e) {
+            _log.warn("Large-segment local storage is disabled because the storage path is invalid");
         }
-        return root;
+        return _largeSegmentStorageRoot;
     }
 
     private void closeLocalStorageRoot() {
@@ -637,6 +643,8 @@ public class SplitFactoryImpl implements SplitFactory {
             _largeSegmentStorageRoot.close();
         } catch (IOException e) {
             _log.warn("Unable to release the large-segment storage lock", e);
+        } finally {
+            _largeSegmentStorageRoot = null;
         }
     }
 

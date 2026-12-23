@@ -47,9 +47,11 @@ import java.util.function.Consumer;
 public class SplitFactoryLargeSegmentTest {
     private static final String API_KEY = "large-segments-test";
 
+    /** Temporary storage roots used by the factory lifecycle tests. */
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
 
+    /** Verifies lazy storage acquisition and lock release on factory destruction. */
     @Test
     public void storagePathLockIsReleasedOnDestroy() throws Exception {
         Path root = folder.getRoot().toPath().resolve("factory-storage");
@@ -59,8 +61,7 @@ public class SplitFactoryLargeSegmentTest {
                 .build();
         SplitFactoryImpl factory = new SplitFactoryImpl(API_KEY, config);
         try {
-            LocalLargeSegmentStorageRoot owned = (LocalLargeSegmentStorageRoot) field(factory,
-                    "_largeSegmentStorageRoot");
+            LocalLargeSegmentStorageRoot owned = factory.largeSegmentStorageRoot();
             Assert.assertNotNull(owned);
             Assert.assertTrue(owned.isEnabled());
             Assert.assertFalse(LocalLargeSegmentStorageRoot.open(root).isEnabled());
@@ -70,6 +71,21 @@ public class SplitFactoryLargeSegmentTest {
         LocalLargeSegmentStorageRoot reopened = LocalLargeSegmentStorageRoot.open(root);
         Assert.assertTrue(reopened.isEnabled());
         reopened.close();
+    }
+
+    /** Verifies an invalid path disables lazy local storage without escaping the factory. */
+    @Test
+    public void invalidStoragePathDoesNotEscapeFactory() throws Exception {
+        SplitClientConfig config = SplitClientConfig.builder()
+                .streamingEnabled(false)
+                .largeSegments(LargeSegmentsConfig.builder().storagePath("\0").build())
+                .build();
+        SplitFactoryImpl factory = new SplitFactoryImpl(API_KEY, config);
+        try {
+            Assert.assertNull(factory.largeSegmentStorageRoot());
+        } finally {
+            factory.destroy();
+        }
     }
 
     @Test

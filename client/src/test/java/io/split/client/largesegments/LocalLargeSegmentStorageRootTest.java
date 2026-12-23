@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 public class LocalLargeSegmentStorageRootTest {
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-23T00:00:00Z"), ZoneOffset.UTC);
 
+    /** Temporary directories used by the storage-root scenarios. */
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
 
