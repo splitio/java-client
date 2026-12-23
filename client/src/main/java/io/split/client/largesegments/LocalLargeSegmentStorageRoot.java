@@ -102,10 +102,13 @@ final class LocalLargeSegmentStorageRoot {
     }
 
     private static boolean hasForeignContent(Path root) throws IOException {
+        if (Files.exists(root.resolve(LAYOUT))) {
+            return false;
+        }
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
             for (Path entry : entries) {
                 String name = entry.getFileName().toString();
-                if (!LAYOUT.equals(name) && !LOCK.equals(name)) {
+                if (!LOCK.equals(name)) {
                     return true;
                 }
             }
@@ -242,7 +245,9 @@ final class LocalLargeSegmentStorageRoot {
             try {
                 Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                 return;
-            } catch (AtomicMoveNotSupportedException | java.nio.file.AccessDeniedException e) {
+            } catch (AtomicMoveNotSupportedException e) {
+                throw e;
+            } catch (java.nio.file.AccessDeniedException e) {
                 if (attempt == 4) {
                     throw e;
                 }

@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.concurrent.TimeUnit;
 
 /** Tests local storage-root safety, locking, layout, and state commits. */
 public class LocalLargeSegmentStorageRootTest {
@@ -73,7 +74,9 @@ public class LocalLargeSegmentStorageRootTest {
     @Test
     public void secondJvmLockIsRejected() throws Exception {
         Path root = folder.getRoot().toPath().resolve("jvm-lock");
-        String java = System.getProperty("java.home") + "/bin/java";
+        String executable = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT)
+                .contains("win") ? "java.exe" : "java";
+        String java = new File(new File(System.getProperty("java.home"), "bin"), executable).getAbsolutePath();
         String classpath = new File("target/test-classes").getAbsolutePath() + File.pathSeparator
                 + new File("target/classes").getAbsolutePath();
         Process process = new ProcessBuilder(java, "-cp", classpath,
@@ -82,16 +85,34 @@ public class LocalLargeSegmentStorageRootTest {
         try {
             BufferedReader output = new BufferedReader(new InputStreamReader(process.getInputStream(),
                     StandardCharsets.UTF_8));
-            Assert.assertEquals("locked", output.readLine());
+            Assert.assertEquals("locked", awaitLockSignal(process, output));
             LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(root, "ext4");
             Assert.assertFalse(storage.isEnabled());
         } finally {
             process.destroy();
-            process.waitFor();
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                process.waitFor(10, TimeUnit.SECONDS);
+            }
         }
         LocalLargeSegmentStorageRoot after = LocalLargeSegmentStorageRoot.open(root, "ext4");
         Assert.assertTrue(after.isEnabled());
         after.close();
+    }
+
+    /** Verifies an initialized root with its own state and segments can be reopened. */
+    @Test
+    public void initializedRootCanBeReopened() throws Exception {
+        Path root = folder.getRoot().toPath().resolve("restart");
+        LocalLargeSegmentStorageRoot first = LocalLargeSegmentStorageRoot.open(root, "ext4");
+        Assert.assertTrue(first.initializeAfterAuth(jwt("env-one"), "test-writer", CLOCK));
+        first.writeState(new LocalLargeSegmentStorageRoot.State(11, "before", Collections.emptyMap()), CLOCK);
+        first.close();
+
+        LocalLargeSegmentStorageRoot reopened = LocalLargeSegmentStorageRoot.open(root, "ext4");
+        Assert.assertTrue(reopened.isEnabled());
+        Assert.assertEquals(11, reopened.readState(CLOCK).seq);
+        reopened.close();
     }
 
     /** Verifies an envId mismatch wipes segments and replaces layout.json atomically. */
@@ -198,6 +219,18 @@ public class LocalLargeSegmentStorageRootTest {
         Assert.assertFalse(Files.exists(root.resolve("layout.json")));
         Assert.assertTrue(Files.exists(root.resolve("LOCK")));
         storage.close();
+    }
+
+    private static String awaitLockSignal(Process process, BufferedReader output)
+            throws IOException, InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            if (output.ready() || !process.isAlive()) {
+                return output.readLine();
+            }
+            Thread.sleep(50);
+        }
+        throw new AssertionError("Timed out waiting for the external JVM lock signal");
     }
 
     private static String jwt(String envId) {
