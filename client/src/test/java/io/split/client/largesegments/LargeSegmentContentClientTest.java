@@ -467,6 +467,7 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies an already-cancelled download makes no HTTP request. */
     @Test
     public void cancellationBeforeRequestDoesNotCallHttp() throws Exception {
         byte[] content = bytes("content");
