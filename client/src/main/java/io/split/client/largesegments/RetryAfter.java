@@ -1,7 +1,7 @@
 package io.split.client.largesegments;
 
 /** Retry metadata shared by large-segment RFD and content outcomes. */
-public final class RetryAfter {
+public class RetryAfter {
     private final String _value;
     private final Long _delaySeconds;
 
@@ -10,6 +10,7 @@ public final class RetryAfter {
         _delaySeconds = delaySeconds;
     }
 
+    /** Returns the original header value. */
     public String value() {
         return _value;
     }
