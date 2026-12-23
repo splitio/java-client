@@ -38,15 +38,30 @@ public class V3AuthApiClientTest {
     public void exposesTokenChannelsAndExpiration() throws Exception {
         TokenSource.Fetcher fetcher = Mockito.mock(TokenSource.Fetcher.class);
         JsonObject body = Json.fromJson("{\"config\":{\"streaming\":{\"enabled\":true}}}", JsonObject.class);
-        Mockito.when(fetcher.fetch()).thenReturn(new TokenSource.TokenResponse(jwt(), body));
+        long now = System.currentTimeMillis() / 1000;
+        Mockito.when(fetcher.fetch()).thenReturn(new TokenSource.TokenResponse(jwt(now + 3600, now), body));
         TelemetryRuntimeProducer telemetry = Mockito.mock(TelemetryRuntimeProducer.class);
         AuthenticationResponse response = new V3AuthApiClient(fetcher, telemetry).Authenticate();
         Mockito.verify(telemetry, Mockito.times(1)).recordTokenRefreshes();
         Assert.assertTrue(response.isPushEnabled());
         Assert.assertTrue(response.getChannels().contains("org_env_ls"));
         Assert.assertTrue(response.getChannels().contains("[?occupancy=metrics.publishers]control_pri"));
-        Assert.assertEquals(2000, response.getExpiration());
+        Assert.assertEquals(3000, response.getExpiration());
         Assert.assertFalse(response.isRetry());
+    }
+
+    /** Verifies a reused grant schedules refresh from remaining expiry, not its original lifetime. */
+    @Test
+    public void agedGrantUsesRemainingExpiry() throws Exception {
+        long now = System.currentTimeMillis() / 1000;
+        TokenSource.Fetcher fetcher = Mockito.mock(TokenSource.Fetcher.class);
+        Mockito.when(fetcher.fetch()).thenReturn(
+                new TokenSource.TokenResponse(jwt(now + 1000, now - 10000), null),
+                new TokenSource.TokenResponse(jwt(now + 100, now - 10000), null));
+        V3AuthApiClient client = new V3AuthApiClient(fetcher);
+        long remaining = client.Authenticate().getExpiration();
+        Assert.assertTrue(remaining >= 300 && remaining <= 500);
+        Assert.assertEquals(0, client.Authenticate().getExpiration());
     }
 
     /** Verifies valid JWTs using URL-only Base64 alphabet characters are accepted. */
@@ -226,8 +241,12 @@ public class V3AuthApiClientTest {
     }
 
     private static String jwt() {
+        return jwt(3600, 1000);
+    }
+
+    private static String jwt(long expiration, long issueAt) {
         String payload = "{\"x-ably-capability\":\"{\\\"org_env_ls\\\":[\\\"subscribe\\\"],"
-                + "\\\"control_pri\\\":[\\\"subscribe\\\"]}\",\"exp\":3600,\"iat\":1000}";
+                + "\\\"control_pri\\\":[\\\"subscribe\\\"]}\",\"exp\":" + expiration + ",\"iat\":" + issueAt + "}";
         return Base64.getEncoder().encodeToString("header".getBytes(StandardCharsets.UTF_8)) + "."
                 + Base64.getEncoder().encodeToString(payload.getBytes(StandardCharsets.UTF_8)) + ".signature";
     }

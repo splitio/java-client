@@ -54,6 +54,15 @@ public class LargeSegmentNotificationParserTest {
         Assert.assertEquals(LargeSegmentDefinitionUpdateNotification.TYPE_V1, notification.getNotificationType());
     }
 
+    /** Verifies a JSON null large-segment envelope produces the fallback notification. */
+    @Test
+    public void nullLargeSegmentEnvelopeProducesFallbackNotification() throws Exception {
+        LargeSegmentDefinitionUpdateNotification notification = (LargeSegmentDefinitionUpdateNotification)
+                _parser.parseMessage("{\"id\":\"1\",\"channel\":\"org_env_ls\",\"data\":\"null\"}");
+        Assert.assertEquals(LargeSegmentDefinitionUpdateNotification.TYPE_V2, notification.getNotificationType());
+        Assert.assertNull(notification.getEntries());
+    }
+
     /** Verifies null input fails with the declared checked exception, not NPE. */
     @Test(expected = EventParsingException.class)
     public void nullPayloadThrowsCheckedParsingException() throws Exception {

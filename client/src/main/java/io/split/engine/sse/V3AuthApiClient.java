@@ -111,7 +111,8 @@ public final class V3AuthApiClient implements AuthApiClient {
     }
 
     private static long getExpiration(Jwt jwt) {
-        return jwt.getExpiration() - jwt.getIssueAt() - PUSH_SECONDS_BEFORE_EXPIRATION;
+        long now = System.currentTimeMillis() / 1000;
+        return Math.max(0, jwt.getExpiration() - now - PUSH_SECONDS_BEFORE_EXPIRATION);
     }
 
     private static boolean streamingEnabled(JsonObject response) {

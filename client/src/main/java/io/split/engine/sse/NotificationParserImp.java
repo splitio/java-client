@@ -24,6 +24,10 @@ public class NotificationParserImp implements NotificationParser {
         try {
             RawMessageNotification rawMessageNotification = Json.fromJson(payload, RawMessageNotification.class);
             GenericNotificationData genericNotificationData = Json.fromJson(rawMessageNotification.getData(), GenericNotificationData.class);
+            if (genericNotificationData == null && rawMessageNotification.getChannel() != null
+                    && rawMessageNotification.getChannel().endsWith("_ls")) {
+                return LargeSegmentDefinitionUpdateNotification.invalid();
+            }
             genericNotificationData.setChannel(rawMessageNotification.getChannel());
             if (rawMessageNotification.getChannel().contains(OCCUPANCY_PREFIX)) {
                 return parseControlChannelMessage(genericNotificationData);
