@@ -532,6 +532,28 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertNull(_storage.commitToken("segment-overflow"));
     }
 
+    /** Verifies default storage capabilities preserve existing implementations. */
+    @Test
+    public void defaultStorageCapabilitiesAreSafe() {
+        LargeSegmentConsumerStorage consumer = (name, key) -> null;
+        Assert.assertFalse(consumer.isEngineMissing());
+        io.split.client.largesegments.SqliteArtifactStorage artifacts =
+                new io.split.client.largesegments.SqliteArtifactStorage() {
+                    @Override
+                    public boolean preferSqliteArtifact() {
+                        return false;
+                    }
+
+                    @Override
+                    public LargeSegmentProducerStorage.ApplyResult adoptFile(
+                            LargeSegmentProducerStorage.CommitToken token, String name, long expectedStartCn,
+                            long targetCn, long k, InputStream stream) {
+                        return null;
+                    }
+                };
+        Assert.assertFalse(artifacts.isCapacityExceeded(null, null));
+    }
+
     /** Runs the optional 1M-key smoke benchmark when explicitly enabled. */
     @Test
     public void smokeBenchmarkOneMillionKeys() throws Exception {
