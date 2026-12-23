@@ -34,5 +34,10 @@ public interface LargeSegmentConsumerStorage {
         }
     }
 
+    /** Returns whether the configured storage engine is unavailable rather than merely not ready. */
+    default boolean isEngineMissing() {
+        return false;
+    }
+
     LookupResult contains(String name, String key);
 }

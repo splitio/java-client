@@ -437,7 +437,8 @@ public class SqliteLargeSegmentStorageTest {
         _storage.remove("segment");
         Assert.assertTrue(_storage.contains("segment", "a").isMember());
         _storage.markCorrupt("segment");
-        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.CORRUPT,
+                _storage.contains("segment", "a").state());
     }
 
     /** Verifies read failures retain their causes and close failures are contained. */

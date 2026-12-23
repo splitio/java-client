@@ -527,7 +527,7 @@ public final class LargeSegmentSynchronizer {
             if (!isRunCurrent(slot, state._generation)) {
                 return CompletableFuture.completedFuture(Outcome.success());
             }
-            Outcome capacity = sqliteCapacityOutcome(state, slot._name, 0);
+            Outcome capacity = sqliteCapacityOutcome(state, slot._name);
             if (capacity != null) {
                 return CompletableFuture.completedFuture(capacity);
             }
@@ -591,16 +591,16 @@ public final class LargeSegmentSynchronizer {
         return expected == definition.changeNumber ? definition.deltas : null;
     }
 
-    private Outcome sqliteCapacityOutcome(RunState state, String name, long keys) {
-        if (_storage instanceof SqliteArtifactStorage && !_storage.canAdmit(state._commitToken, name, keys)) {
+    private Outcome sqliteCapacityOutcome(RunState state, String name) {
+        if (_storage instanceof SqliteArtifactStorage
+                && ((SqliteArtifactStorage) _storage).isCapacityExceeded(state._commitToken, name)) {
             return Outcome.capacity().withDiagnostics("storage", "capacity_exceeded", null, null);
         }
         return null;
     }
 
     private Outcome downloadAndApplySnapshot(Slot slot, RunState state, LargeSegmentDefinitionV2 definition) {
-        long admissionKeys = definition.snapshot == null ? 0 : definition.snapshot.keyCount;
-        Outcome capacity = sqliteCapacityOutcome(state, slot._name, admissionKeys);
+        Outcome capacity = sqliteCapacityOutcome(state, slot._name);
         if (capacity != null) {
             return capacity;
         }
@@ -623,8 +623,7 @@ public final class LargeSegmentSynchronizer {
                     LargeSegmentProducerStorage.ApplyResult adopted =
                             ((SqliteArtifactStorage) _storage).adoptFile(state._commitToken, slot._name,
                                     state._startCn, definition.changeNumber, candidate.keyCount, stream);
-                    if (adopted instanceof LargeSegmentProducerStorage.Invalid
-                            || adopted instanceof LargeSegmentProducerStorage.Error) {
+                    if (adopted instanceof LargeSegmentProducerStorage.Invalid) {
                         fallbackReason = applyDiagnostics(adopted);
                     } else {
                         return fromSnapshotApplyResult(slot, adopted);

@@ -98,7 +98,7 @@ public class SqliteSynchronizerTest {
         Assert.assertTrue(paths.contains("/text-snapshot"));
     }
 
-    /** Verifies an artifact HTTP failure falls back to text with bounded diagnostics. */
+    /** Verifies an artifact HTTP failure falls back to text. */
     @Test
     public void failedArtifactDownloadFallsBackToTextSnapshot() throws Exception {
         newFixture(true);
@@ -180,11 +180,15 @@ public class SqliteSynchronizerTest {
         Assert.assertNotNull(_server.takeRequest(5, TimeUnit.SECONDS));
         Assert.assertNull(_server.takeRequest(250, TimeUnit.MILLISECONDS));
         Assert.assertEquals(1, _server.getRequestCount());
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                _storage.contains("snapshot-overflow", "a").state());
 
         _synchronizer.onDefinitionsChanged(Collections.singleton("empty-overflow"));
         Assert.assertNotNull(_server.takeRequest(5, TimeUnit.SECONDS));
         Assert.assertNull(_server.takeRequest(250, TimeUnit.MILLISECONDS));
         Assert.assertEquals(2, _server.getRequestCount());
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                _storage.contains("empty-overflow", "a").state());
     }
 
     private void newFixture(boolean preferArtifact) throws Exception {

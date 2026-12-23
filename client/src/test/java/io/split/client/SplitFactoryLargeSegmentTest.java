@@ -176,6 +176,13 @@ public class SplitFactoryLargeSegmentTest {
             LocalLargeSegmentStorageRoot storageRoot = factory.largeSegmentStorageRoot();
             Assert.assertNotNull(storageRoot);
             Assert.assertFalse(storageRoot.isEnabled());
+            EvaluationContext evaluationContext = evaluationContext(factory);
+            try {
+                new LargeSegmentMatcher("vip").match("key", null, null, evaluationContext);
+                Assert.fail("expected LargeSegmentNotReadyException");
+            } catch (LargeSegmentNotReadyException expected) {
+                Assert.assertEquals(Labels.LS_ENGINE_MISSING, expected.getLabel());
+            }
         } finally {
             factory.destroy();
         }

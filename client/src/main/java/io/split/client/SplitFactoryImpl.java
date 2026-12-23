@@ -270,18 +270,14 @@ public class SplitFactoryImpl implements SplitFactory {
                         largeSegmentTokenSource, config.largeSegments().verification(),
                         config.largeSegments().fullCheckInterval(), config.largeSegments().preferSqliteArtifact());
             }
-            if (largeSegmentStorage != null) {
-                largeSegmentHttpClient = new LargeSegmentHttpClient(buildLargeSegmentsHttpClient(config, sslContext),
-                        largeSegmentTokenSource, _requestDecorator);
-                largeSegmentRfdClient = new LargeSegmentRfdClient(_rootTarget, largeSegmentHttpClient);
-                largeSegmentSynchronizer = new LargeSegmentSynchronizer(
-                        (LargeSegmentProducerStorage) largeSegmentStorage, largeSegmentRfdClient,
-                        new LargeSegmentContentClient(largeSegmentHttpClient), largeSegmentHttpClient,
-                        config.largeSegments().maxConcurrentSyncs(), config.largeSegments().maxConcurrentFetches(),
-                        TimeUnit.SECONDS.toMillis(config.featuresRefreshRate()), config.getThreadFactory());
-            } else {
-                largeSegmentTokenSource = null;
-            }
+            largeSegmentHttpClient = new LargeSegmentHttpClient(buildLargeSegmentsHttpClient(config, sslContext),
+                    largeSegmentTokenSource, _requestDecorator);
+            largeSegmentRfdClient = new LargeSegmentRfdClient(_rootTarget, largeSegmentHttpClient);
+            largeSegmentSynchronizer = new LargeSegmentSynchronizer(
+                    (LargeSegmentProducerStorage) largeSegmentStorage, largeSegmentRfdClient,
+                    new LargeSegmentContentClient(largeSegmentHttpClient), largeSegmentHttpClient,
+                    config.largeSegments().maxConcurrentSyncs(), config.largeSegments().maxConcurrentFetches(),
+                    TimeUnit.SECONDS.toMillis(config.featuresRefreshRate()), config.getThreadFactory());
         }
         _largeSegmentSynchronizer = largeSegmentSynchronizer;
         _largeSegmentStorage = largeSegmentStorage;

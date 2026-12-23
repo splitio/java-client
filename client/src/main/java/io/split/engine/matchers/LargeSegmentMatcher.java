@@ -39,6 +39,10 @@ public class LargeSegmentMatcher implements Matcher {
             case CAPACITY_EXCEEDED:
                 throw new LargeSegmentNotReadyException(_largeSegmentName, Labels.LS_CAPACITY_EXCEEDED);
             case NOT_READY:
+                if (evaluationContext.getLargeSegmentStorage().isEngineMissing()) {
+                    warnOnce(evaluationContext, Labels.LS_ENGINE_MISSING);
+                    throw new LargeSegmentNotReadyException(_largeSegmentName, Labels.LS_ENGINE_MISSING);
+                }
                 warnOnce(evaluationContext, Labels.LS_NOT_READY);
                 throw new LargeSegmentNotReadyException(_largeSegmentName, Labels.LS_NOT_READY);
             case CORRUPT:

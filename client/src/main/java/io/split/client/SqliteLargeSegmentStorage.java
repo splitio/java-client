@@ -64,11 +64,13 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private final boolean _preferSqliteArtifact;
     private final ConcurrentHashMap<String, AtomicReference<Generation>> _segments = new ConcurrentHashMap<>();
     private final Set<String> _capacityLogSuppressions = ConcurrentHashMap.newKeySet();
+    private final List<Generation> _pendingRetirements = new ArrayList<>();
     private final Object _writerLock = new Object();
     private final AtomicLong _buildCounter = new AtomicLong();
     private long _stateSeq;
     private volatile boolean _initialized;
     private volatile boolean _closed;
+    private volatile boolean _engineMissing;
     private LocalLargeSegmentStorageRoot _root;
 
     SqliteLargeSegmentStorage(Supplier<LocalLargeSegmentStorageRoot> rootSupplier, TokenSource tokens,
@@ -304,6 +306,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 return new Error("state_error", null);
             }
             retire(previous);
+            retirePending();
             return new Committed(cn, 0);
         }
     }
@@ -321,6 +324,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                     return;
                 }
                 retire(removed.get());
+                retirePending();
                 if (_segments.size() < MAX_SEGMENTS) {
                     _capacityLogSuppressions.clear();
                 }
@@ -350,8 +354,9 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                     previous == null ? ENGINE_VERSION : previous._engineVersion));
             if (persistState()) {
                 retire(previous);
+                retirePending();
             } else {
-                slot.set(previous);
+                _pendingRetirements.add(previous);
             }
             return true;
         }
@@ -364,6 +369,17 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     @Override
     public boolean preferSqliteArtifact() {
         return _preferSqliteArtifact;
+    }
+
+    @Override
+    public boolean isCapacityExceeded(CommitToken token, String name) {
+        return token == null && name != null && _initialized && !_closed
+                && _segments.size() >= MAX_SEGMENTS && !_segments.containsKey(name);
+    }
+
+    @Override
+    public boolean isEngineMissing() {
+        return _engineMissing;
     }
 
     private boolean ensureInitialized() {
@@ -381,10 +397,13 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 return true;
             }
             try {
-                Grant grant = _tokens.current();
                 _root = _rootSupplier.get();
-                if (_root == null || !_root.isEnabled()
-                        || !_root.initializeAfterAuth(grant.envId(), SplitClientConfig.splitSdkVersion, _clock)) {
+                if (_root == null || !_root.isEnabled()) {
+                    _engineMissing = true;
+                    return false;
+                }
+                Grant grant = _tokens.current();
+                if (!_root.initializeAfterAuth(grant.envId(), SplitClientConfig.splitSdkVersion, _clock)) {
                     return false;
                 }
                 loadState();
@@ -479,6 +498,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 return new Error("state_error", null);
             }
             retire(previous);
+            retirePending();
             return new Committed(targetCn, keys);
         }
     }
@@ -680,9 +700,6 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             return slot;
         }
         synchronized (_writerLock) {
-            if (_segments.size() < MAX_SEGMENTS) {
-                _capacityLogSuppressions.clear();
-            }
             slot = _segments.get(name);
             if (slot != null) {
                 return slot;
@@ -706,12 +723,24 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         }
     }
 
+    private void retirePending() {
+        for (Generation generation : _pendingRetirements) {
+            retire(generation);
+        }
+        _pendingRetirements.clear();
+    }
+
     @Override
     public void close() {
         synchronized (_writerLock) {
             _closed = true;
             for (AtomicReference<Generation> slot : _segments.values()) {
                 Generation generation = slot.get();
+                if (generation != null) {
+                    generation.close();
+                }
+            }
+            for (Generation generation : _pendingRetirements) {
                 if (generation != null) {
                     generation.close();
                 }
@@ -836,16 +865,21 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         if (directory == null || !Files.exists(directory)) {
             return;
         }
+        AtomicReference<IOException> cleanupFailure = new AtomicReference<>();
         try (java.util.stream.Stream<Path> stream = Files.walk(directory)) {
             stream.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
                 try {
                     Files.deleteIfExists(path);
-                } catch (IOException ignored) {
-                    // Best-effort cleanup.
+                } catch (IOException e) {
+                    cleanupFailure.compareAndSet(null, e);
                 }
             });
-        } catch (IOException ignored) {
-            // Best-effort cleanup.
+        } catch (IOException e) {
+            cleanupFailure.compareAndSet(null, e);
+        }
+        if (cleanupFailure.get() != null) {
+            LOG.warn("Unable to fully delete SQLite generation directory {} ({})", directory.getFileName(),
+                    cleanupFailure.get().getClass().getSimpleName());
         }
     }
 
@@ -1011,13 +1045,13 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             synchronized (_lock) {
                 try {
                     _lookup.close();
-                } catch (SQLException ignored) {
-                    // Best-effort cleanup.
+                } catch (SQLException e) {
+                    LOG.warn("Unable to close SQLite lookup statement ({})", e.getClass().getSimpleName());
                 }
                 try {
                     _connection.close();
-                } catch (SQLException ignored) {
-                    // Best-effort cleanup.
+                } catch (SQLException e) {
+                    LOG.warn("Unable to close SQLite read connection ({})", e.getClass().getSimpleName());
                 }
             }
         }
