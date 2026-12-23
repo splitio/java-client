@@ -34,6 +34,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -234,6 +235,78 @@ public class LargeSegmentSynchronizerTest {
             Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
                     fixture.storage.contains("seg", "stale").state());
             Assert.assertEquals(1, downloads.get());
+        }
+    }
+
+    /** Covers readdedReferenceRetriesAfterCancelledSlotRemoval. */
+    @Test
+    public void readdedReferenceRetriesAfterCancelledSlotRemoval() throws Exception {
+        AtomicInteger downloads = new AtomicInteger();
+        CountDownLatch oldDownload = new CountDownLatch(1);
+        CountDownLatch releaseOldDownload = new CountDownLatch(1);
+        CountDownLatch readdLookup = new CountDownLatch(1);
+        CountDownLatch releaseReadd = new CountDownLatch(1);
+        AtomicBoolean armReaddHook = new AtomicBoolean();
+        LargeSegmentSynchronizer.ContentDownloader contentClient = (file, cancelled) -> {
+            downloads.incrementAndGet();
+            oldDownload.countDown();
+            try {
+                Assert.assertTrue(releaseOldDownload.await(2, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+            return new LargeSegmentContentResult.Success(
+                    new ByteArrayInputStream("stale\n".getBytes(StandardCharsets.UTF_8)), 1);
+        };
+        Runnable beforeSlotLock = () -> {
+            if (!armReaddHook.get()) {
+                return;
+            }
+            readdLookup.countDown();
+            try {
+                Assert.assertTrue(releaseReadd.await(2, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+        };
+        ExecutorService lifecycleExecutor = Executors.newSingleThreadExecutor();
+        try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(1),
+                upperBound -> Math.max(1, upperBound / 2), contentClient, beforeSlotLock)) {
+            AtomicInteger rfdRequests = new AtomicInteger();
+            CountDownLatch secondRfd = new CountDownLatch(1);
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    if (rfdRequests.incrementAndGet() == 1) {
+                        return new MockResponse().setBody(snapshotDefinition(fixture, 1, "/old", 1));
+                    }
+                    secondRfd.countDown();
+                    return new MockResponse().setResponseCode(304);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            Assert.assertTrue(oldDownload.await(1, TimeUnit.SECONDS));
+            fixture.synchronizer.onDefinitionsChanged(Collections.emptySet());
+            armReaddHook.set(true);
+            Future<?> readded = lifecycleExecutor.submit(
+                    () -> fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg")));
+            Assert.assertTrue(readdLookup.await(1, TimeUnit.SECONDS));
+
+            releaseOldDownload.countDown();
+            await(() -> slotCount(fixture) == 0);
+            releaseReadd.countDown();
+
+            Assert.assertTrue(secondRfd.await(1, TimeUnit.SECONDS));
+            readded.get(1, TimeUnit.SECONDS);
+            Assert.assertEquals(1, downloads.get());
+            Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                    fixture.storage.contains("seg", "stale").state());
+        } finally {
+            releaseOldDownload.countDown();
+            releaseReadd.countDown();
+            lifecycleExecutor.shutdownNow();
         }
     }
 
@@ -1226,6 +1299,16 @@ public class LargeSegmentSynchronizerTest {
                 + "\",\"f\":0,\"c\":0,\"k\":1,\"sc\":" + sc + ",\"tc\":" + tc + "}]}";
     }
 
+    private static int slotCount(Fixture fixture) {
+        try {
+            Field slotsField = LargeSegmentSynchronizer.class.getDeclaredField("_slots");
+            slotsField.setAccessible(true);
+            return ((java.util.Map<?, ?>) slotsField.get(fixture.synchronizer)).size();
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     private static final class Fixture implements AutoCloseable {
         final MockWebServer server = new MockWebServer();
         final LargeSegmentHttpClient httpClient;
@@ -1246,6 +1329,11 @@ public class LargeSegmentSynchronizerTest {
 
         Fixture(long pollingIntervalMs, InMemoryLargeSegmentStorage storage, LongUnaryOperator jitter,
                 LargeSegmentSynchronizer.ContentDownloader contentClient) throws Exception {
+            this(pollingIntervalMs, storage, jitter, contentClient, null);
+        }
+
+        Fixture(long pollingIntervalMs, InMemoryLargeSegmentStorage storage, LongUnaryOperator jitter,
+                LargeSegmentSynchronizer.ContentDownloader contentClient, Runnable beforeSlotLock) throws Exception {
             this.storage = storage;
             server.start();
             TokenSource tokens = Mockito.mock(TokenSource.class);
@@ -1258,7 +1346,8 @@ public class LargeSegmentSynchronizerTest {
             }
             synchronizer = new LargeSegmentSynchronizer(storage,
                     new LargeSegmentRfdClient(server.url("/").uri(), httpClient),
-                    downloader, httpClient, 1, 2, pollingIntervalMs, Executors.defaultThreadFactory(), jitter);
+                    downloader, httpClient, 1, 2, pollingIntervalMs, Executors.defaultThreadFactory(), jitter,
+                    beforeSlotLock);
         }
 
         @Override

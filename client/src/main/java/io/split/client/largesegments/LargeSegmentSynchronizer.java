@@ -45,6 +45,7 @@ public final class LargeSegmentSynchronizer {
     private final ScheduledExecutorService _pollExecutor;
     private final long _pollingIntervalMs;
     private final LongUnaryOperator _jitter;
+    private final Runnable _beforeSlotLock;
     private final boolean _disabled;
     private final ConcurrentHashMap<String, Slot> _slots = new ConcurrentHashMap<>();
     private final Set<String> _notFoundLogged = ConcurrentHashMap.newKeySet();
@@ -94,11 +95,26 @@ public final class LargeSegmentSynchronizer {
                              long pollingIntervalMs,
                              ThreadFactory threadFactory,
                              LongUnaryOperator jitter) {
+        this(storage, rfdClient, contentClient, httpClient, maxConcurrentSyncs, maxConcurrentFetches,
+                pollingIntervalMs, threadFactory, jitter, null);
+    }
+
+    LargeSegmentSynchronizer(LargeSegmentProducerStorage storage,
+                             LargeSegmentRfdClient rfdClient,
+                             ContentDownloader contentClient,
+                             LargeSegmentHttpClient httpClient,
+                             int maxConcurrentSyncs,
+                             int maxConcurrentFetches,
+                             long pollingIntervalMs,
+                             ThreadFactory threadFactory,
+                             LongUnaryOperator jitter,
+                             Runnable beforeSlotLock) {
         _storage = storage;
         _rfdClient = rfdClient;
         _contentClient = contentClient;
         _httpClient = httpClient;
         _jitter = jitter;
+        _beforeSlotLock = beforeSlotLock;
         _disabled = storage == null || rfdClient == null || contentClient == null || httpClient == null || jitter == null;
         int syncLimit = Math.max(1, maxConcurrentSyncs);
         int fetchLimit = Math.max(1, maxConcurrentFetches);
@@ -356,16 +372,26 @@ public final class LargeSegmentSynchronizer {
         if (!forceFullSync && targetCn != UNKNOWN_TARGET_CN && targetCn <= _storage.changeNumber(name)) {
             return;
         }
-        Slot slot = _slots.computeIfAbsent(name, Slot::new);
-        synchronized (slot._lock) {
-            if (slot._cancelled) {
-                if (!slot._running) {
-                    return;
-                }
-                slot._cancelled = false;
+        while (true) {
+            Slot slot = _slots.computeIfAbsent(name, Slot::new);
+            if (_beforeSlotLock != null) {
+                _beforeSlotLock.run();
             }
-            slot._pending = merge(slot._pending, new Trigger(targetCn, forceFullSync));
-            startSlotIfIdle(slot);
+            synchronized (slot._lock) {
+                if (_slots.get(name) != slot) {
+                    continue;
+                }
+                if (slot._cancelled) {
+                    if (!slot._running) {
+                        _slots.remove(name, slot);
+                        continue;
+                    }
+                    slot._cancelled = false;
+                }
+                slot._pending = merge(slot._pending, new Trigger(targetCn, forceFullSync));
+                startSlotIfIdle(slot);
+                return;
+            }
         }
     }
 
