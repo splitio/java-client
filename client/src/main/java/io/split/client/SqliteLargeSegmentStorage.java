@@ -754,7 +754,6 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         }
 
         private synchronized void close() {
-            _retired = true;
             if (_pool != null) {
                 _pool.close();
             }
