@@ -183,7 +183,8 @@ public final class LargeSegmentSynchronizer {
         }
         for (Slot slot : _slots.values()) {
             synchronized (slot._lock) {
-                if (!slot._running && slot._pending == null && slot._retryTask == null) {
+                if (!slot._running && slot._pending == null && slot._retryTask == null
+                        && (slot._pushTask == null || slot._pushTask.isDone())) {
                     _slots.remove(slot._name, slot);
                 }
             }

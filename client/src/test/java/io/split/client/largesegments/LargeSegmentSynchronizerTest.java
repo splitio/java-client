@@ -1239,6 +1239,43 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers pendingPushIsNotEvictedAsIdle. */
+    @Test
+    public void pendingPushIsNotEvictedAsIdle() throws Exception {
+        try (Fixture fixture = new Fixture(10000, new InMemoryLargeSegmentStorage(1), upperBound -> upperBound - 1)) {
+            fixture.server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    return new MockResponse().setResponseCode(304);
+                }
+            });
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.server.getRequestCount() == 1);
+            Field slotsField = LargeSegmentSynchronizer.class.getDeclaredField("_slots");
+            slotsField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            java.util.Map<String, Object> slots =
+                    (java.util.Map<String, Object>) slotsField.get(fixture.synchronizer);
+            java.lang.reflect.Constructor<?> slotConstructor = slots.get("seg").getClass()
+                    .getDeclaredConstructor(String.class);
+            slotConstructor.setAccessible(true);
+            int idle = 0;
+            while (slots.size() < 10001) {
+                String name = "idle-" + idle++;
+                slots.put(name, slotConstructor.newInstance(name));
+            }
+
+            fixture.synchronizer.onDefinitionUpdate("seg", 1, 200);
+
+            Assert.assertEquals(10000, slots.size());
+            Assert.assertNotNull(slots.get("seg"));
+            Assert.assertNotNull(pushTask(fixture));
+            fixture.synchronizer.onDefinitionsChanged(Collections.emptySet());
+            Thread.sleep(300);
+            Assert.assertEquals(1, fixture.server.getRequestCount());
+        }
+    }
+
     /** Covers stalePushCallbackDoesNotOrphanReplacement. */
     @Test
     public void stalePushCallbackDoesNotOrphanReplacement() throws Exception {
