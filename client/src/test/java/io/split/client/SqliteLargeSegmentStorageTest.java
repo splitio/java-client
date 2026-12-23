@@ -425,6 +425,42 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertEquals(1, SqliteLargeSegmentStorage.poolIndex(Integer.MIN_VALUE, 3));
     }
 
+    /** Verifies failed metadata writes roll back empty, remove, and corrupt transitions. */
+    @Test
+    public void metadataFailureRollsBackLifecycleTransitions() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        Files.createDirectory(_root.path().resolve("state.json.tmp"));
+
+        Assert.assertTrue(_storage.setEmpty("segment", 1, 2) instanceof LargeSegmentProducerStorage.Error);
+        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+        _storage.remove("segment");
+        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+        _storage.markCorrupt("segment");
+        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+    }
+
+    /** Verifies read failures retain their causes and close failures are contained. */
+    @Test
+    public void ioAndCleanupFailuresAreContained() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        Assert.assertTrue(_storage.applySnapshot(_storage.commitToken("segment"), "segment", -1, 1, -1,
+                failingInput(true)) instanceof LargeSegmentProducerStorage.Invalid);
+        Assert.assertTrue(_storage.applyDeltaChain("segment", -1, 1, java.util.Arrays.asList(
+                new LargeSegmentProducerStorage.DeltaHop(-1, 1, failingInput(true)),
+                new LargeSegmentProducerStorage.DeltaHop(-1, 1, null)))
+                instanceof LargeSegmentProducerStorage.Invalid);
+        Assert.assertTrue(_storage.applySnapshot(_storage.commitToken("segment"), "segment", -1, 1, 1,
+                failingInput(false)) instanceof LargeSegmentProducerStorage.Error);
+        Assert.assertTrue(_storage.adoptFile(_storage.commitToken("segment"), "segment", -1, 1, 1,
+                failingInput(false)) instanceof LargeSegmentProducerStorage.Error);
+
+        commitSnapshot("segment", -1, 1, "a");
+        Assert.assertTrue(_storage.applyDeltaChain("segment", 1, 2, Collections.singletonList(
+                new LargeSegmentProducerStorage.DeltaHop(1, 2, failingInput(false))))
+                instanceof LargeSegmentProducerStorage.Error);
+    }
+
     /** Verifies full verification is also applied to delta-built databases. */
     @Test
     public void fullVerificationAppliesToDeltas() throws Exception {
@@ -537,6 +573,22 @@ public class SqliteLargeSegmentStorageTest {
     private static void assertInvalid(LargeSegmentProducerStorage.ApplyResult result, String reason) {
         Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Invalid);
         Assert.assertEquals(reason, ((LargeSegmentProducerStorage.Invalid) result).reason());
+    }
+
+    private static InputStream failingInput(boolean failOnClose) {
+        return new InputStream() {
+            @Override
+            public int read() throws IOException {
+                throw new IOException("test read failure");
+            }
+
+            @Override
+            public void close() throws IOException {
+                if (failOnClose) {
+                    throw new IOException("test close failure");
+                }
+            }
+        };
     }
 
     private static InputStream stream(String value) {

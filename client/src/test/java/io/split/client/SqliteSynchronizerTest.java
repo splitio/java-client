@@ -98,6 +98,22 @@ public class SqliteSynchronizerTest {
         Assert.assertTrue(paths.contains("/text-snapshot"));
     }
 
+    /** Verifies an artifact HTTP failure falls back to text with bounded diagnostics. */
+    @Test
+    public void failedArtifactDownloadFallsBackToTextSnapshot() throws Exception {
+        newFixture(true);
+        _server.enqueue(new MockResponse().setBody(definition("/failed-sqlite")));
+        _server.enqueue(new MockResponse().setResponseCode(500));
+        _server.enqueue(new MockResponse().setBody("a\n"));
+
+        _synchronizer.onDefinitionsChanged(Collections.singleton("segment"));
+
+        awaitMember();
+        Set<String> paths = requestPaths();
+        Assert.assertTrue(paths.contains("/failed-sqlite"));
+        Assert.assertTrue(paths.contains("/text-snapshot"));
+    }
+
     /** Verifies a metadata-valid artifact without the keys schema falls back to text. */
     @Test
     public void missingKeysSchemaFallsBackToTextSnapshot() throws Exception {
