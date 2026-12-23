@@ -40,6 +40,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.GZIPOutputStream;
 
+/** Tests verified content downloads, bounded buffering, retry metadata, and failure containment. */
 public class LargeSegmentContentClientTest {
 
     @Test
@@ -492,6 +493,10 @@ public class LargeSegmentContentClientTest {
             Assert.assertTrue(client.download(file, () -> {
                 throw new IllegalStateException("callback failure");
             }) instanceof LargeSegmentContentResult.Cancelled);
+            Assert.assertEquals(0, server.getRequestCount());
+            LargeSegmentContentResult.Failure missingClient = (LargeSegmentContentResult.Failure)
+                    new LargeSegmentContentClient(null).download(file);
+            Assert.assertEquals("http_client_missing", missingClient.reason());
             Assert.assertEquals(0, server.getRequestCount());
             server.shutdown();
         }
