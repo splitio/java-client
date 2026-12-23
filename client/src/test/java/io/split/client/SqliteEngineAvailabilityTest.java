@@ -1,4 +1,4 @@
-package io.split.client.largesegments;
+package io.split.client;
 
 import io.split.engine.evaluator.Labels;
 import org.junit.Assert;
@@ -29,5 +29,17 @@ public class SqliteEngineAvailabilityTest {
             }
         };
         Assert.assertEquals(Labels.LS_ENGINE_MISSING, SqliteEngineAvailability.unavailableLabel(failing));
+    }
+
+    /** Verifies class-loader security restrictions degrade to ls_engine_missing. */
+    @Test
+    public void securityFailureMapsToEngineMissing() {
+        ClassLoader restricted = new ClassLoader(null) {
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                throw new SecurityException("blocked");
+            }
+        };
+        Assert.assertEquals(Labels.LS_ENGINE_MISSING, SqliteEngineAvailability.unavailableLabel(restricted));
     }
 }

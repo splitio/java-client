@@ -597,6 +597,7 @@ public final class LargeSegmentSynchronizer {
                 }
                 LargeSegmentContentResult result = _contentClient.download(candidate,
                         () -> !isRunCurrent(slot, state._generation));
+                String fallbackReason = result.getClass().getSimpleName();
                 if (result instanceof LargeSegmentContentResult.Success) {
                     InputStream stream = ((LargeSegmentContentResult.Success) result).decompressingStream();
                     if (!isRunCurrent(slot, state._generation)) {
@@ -609,11 +610,13 @@ public final class LargeSegmentSynchronizer {
                     if (!(adopted instanceof LargeSegmentProducerStorage.Invalid)) {
                         return fromSnapshotApplyResult(slot, adopted);
                     }
+                    fallbackReason = ((LargeSegmentProducerStorage.Invalid) adopted).reason();
                 }
                 if (!isRunCurrent(slot, state._generation)) {
                     return Outcome.success();
                 }
-                LOG.debug("Large segment {} SQLite artifact could not be adopted; using the text snapshot", slot._name);
+                LOG.debug("Large segment {} SQLite artifact could not be adopted ({}); using the text snapshot",
+                        slot._name, fallbackReason);
             }
         }
         LargeSegmentDefinitionV2.File snapshot = definition.snapshot;

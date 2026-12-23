@@ -41,7 +41,6 @@ import io.split.client.largesegments.LargeSegmentContentClient;
 import io.split.client.largesegments.LargeSegmentHttpClient;
 import io.split.client.largesegments.LargeSegmentRfdClient;
 import io.split.client.largesegments.LargeSegmentSynchronizer;
-import io.split.client.largesegments.SqliteEngineAvailability;
 import io.split.client.utils.FileInputStreamProvider;
 import io.split.client.utils.FileTypeEnum;
 import io.split.client.utils.InputStreamProvider;
@@ -267,12 +266,9 @@ public class SplitFactoryImpl implements SplitFactory {
             if (largeSegmentsMemory) {
                 largeSegmentStorage = new InMemoryLargeSegmentStorage(config.largeSegments().memoryMaxKeys());
             } else {
-                LocalLargeSegmentStorageRoot root = largeSegmentStorageRoot();
-                if (root != null && root.isEnabled()) {
-                    largeSegmentStorage = new SqliteLargeSegmentStorage(root, largeSegmentTokenSource,
-                            config.largeSegments().verification(), config.largeSegments().fullCheckInterval(),
-                            config.largeSegments().preferSqliteArtifact());
-                }
+                largeSegmentStorage = new SqliteLargeSegmentStorage(this::largeSegmentStorageRoot,
+                        largeSegmentTokenSource, config.largeSegments().verification(),
+                        config.largeSegments().fullCheckInterval(), config.largeSegments().preferSqliteArtifact());
             }
             if (largeSegmentStorage != null) {
                 largeSegmentHttpClient = new LargeSegmentHttpClient(buildLargeSegmentsHttpClient(config, sslContext),

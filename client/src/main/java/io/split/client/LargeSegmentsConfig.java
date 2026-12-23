@@ -8,16 +8,30 @@ import java.nio.file.Paths;
  */
 public final class LargeSegmentsConfig {
 
+    /** In-memory engine identifier. */
     public static final String ENGINE_MEMORY = "memory";
+    /** SQLite engine identifier. */
     public static final String ENGINE_SQLITE = "sqlite";
-    public static final String VERIFICATION_QUICK = "quick";
-    public static final String VERIFICATION_FULL = "full";
+    /** Default maximum number of keys held by the in-memory engine. */
     public static final long DEFAULT_MEMORY_MAX_KEYS = 5_000_000L;
+    /** Default maximum number of concurrent definition synchronizations. */
     public static final int DEFAULT_MAX_CONCURRENT_SYNCS = 2;
+    /** Default maximum number of concurrent content fetches. */
     public static final int DEFAULT_MAX_CONCURRENT_FETCHES = 5;
-    public static final String DEFAULT_VERIFICATION = VERIFICATION_QUICK;
+    /** Default SQLite verification mode. */
+    public static final Verification DEFAULT_VERIFICATION = Verification.QUICK;
+    /** Default number of SQLite builds between full integrity checks. */
     public static final int DEFAULT_FULL_CHECK_INTERVAL = 10;
+    /** Default preference for SQLite snapshot artifacts. */
     public static final boolean DEFAULT_PREFER_SQLITE_ARTIFACT = true;
+
+    /** SQLite artifact verification mode. */
+    public enum Verification {
+        /** Validate the SQLite header and metadata without running an integrity check. */
+        QUICK,
+        /** Run SQLite {@code quick_check} for every adopted or built database. */
+        FULL
+    }
 
     private final boolean _enabled;
     private final String _engine;
@@ -25,12 +39,12 @@ public final class LargeSegmentsConfig {
     private final long _memoryMaxKeys;
     private final int _maxConcurrentSyncs;
     private final int _maxConcurrentFetches;
-    private final String _verification;
+    private final Verification _verification;
     private final int _fullCheckInterval;
     private final boolean _preferSqliteArtifact;
 
     private LargeSegmentsConfig(boolean enabled, String engine, String storagePath, long memoryMaxKeys,
-                                int maxConcurrentSyncs, int maxConcurrentFetches, String verification,
+                                int maxConcurrentSyncs, int maxConcurrentFetches, Verification verification,
                                 int fullCheckInterval, boolean preferSqliteArtifact) {
         _enabled = enabled;
         _engine = engine;
@@ -71,8 +85,8 @@ public final class LargeSegmentsConfig {
         return _maxConcurrentFetches;
     }
 
-    /** Returns the SQLite verification mode: quick or full. */
-    public String verification() {
+    /** Returns the SQLite verification mode. */
+    public Verification verification() {
         return _verification;
     }
 
@@ -97,7 +111,7 @@ public final class LargeSegmentsConfig {
         private long _memoryMaxKeys = DEFAULT_MEMORY_MAX_KEYS;
         private int _maxConcurrentSyncs = DEFAULT_MAX_CONCURRENT_SYNCS;
         private int _maxConcurrentFetches = DEFAULT_MAX_CONCURRENT_FETCHES;
-        private String _verification = DEFAULT_VERIFICATION;
+        private Verification _verification = DEFAULT_VERIFICATION;
         private int _fullCheckInterval = DEFAULT_FULL_CHECK_INTERVAL;
         private boolean _preferSqliteArtifact = DEFAULT_PREFER_SQLITE_ARTIFACT;
 
@@ -158,8 +172,8 @@ public final class LargeSegmentsConfig {
             return this;
         }
 
-        /** Sets SQLite verification to quick or full. Default is quick. */
-        public Builder verification(String verification) {
+        /** Sets SQLite verification. Default is {@link Verification#QUICK}. */
+        public Builder verification(Verification verification) {
             _verification = verification;
             return this;
         }
@@ -184,8 +198,8 @@ public final class LargeSegmentsConfig {
             if (ENGINE_SQLITE.equals(_engine) && _storagePath == null) {
                 throw new IllegalArgumentException("largeSegments storagePath is required for the sqlite engine");
             }
-            if (!VERIFICATION_QUICK.equals(_verification) && !VERIFICATION_FULL.equals(_verification)) {
-                throw new IllegalArgumentException("largeSegments verification must be quick or full: " + _verification);
+            if (_verification == null) {
+                throw new IllegalArgumentException("largeSegments verification must be QUICK or FULL");
             }
             if (_fullCheckInterval <= 0) {
                 throw new IllegalArgumentException("largeSegments fullCheckInterval must be positive");

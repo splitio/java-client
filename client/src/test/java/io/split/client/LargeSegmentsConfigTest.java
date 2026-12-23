@@ -16,7 +16,7 @@ public class LargeSegmentsConfigTest {
         Assert.assertEquals(5_000_000L, config.memoryMaxKeys());
         Assert.assertEquals(2, config.maxConcurrentSyncs());
         Assert.assertEquals(5, config.maxConcurrentFetches());
-        Assert.assertEquals("quick", config.verification());
+        Assert.assertEquals(LargeSegmentsConfig.Verification.QUICK, config.verification());
         Assert.assertEquals(10, config.fullCheckInterval());
         Assert.assertTrue(config.preferSqliteArtifact());
     }
@@ -31,7 +31,7 @@ public class LargeSegmentsConfigTest {
                 .memoryMaxKeys(1000L)
                 .maxConcurrentSyncs(3)
                 .maxConcurrentFetches(7)
-                .verification("full")
+                .verification(LargeSegmentsConfig.Verification.FULL)
                 .fullCheckInterval(2)
                 .preferSqliteArtifact(false)
                 .build();
@@ -42,7 +42,7 @@ public class LargeSegmentsConfigTest {
         Assert.assertEquals(1000L, config.memoryMaxKeys());
         Assert.assertEquals(3, config.maxConcurrentSyncs());
         Assert.assertEquals(7, config.maxConcurrentFetches());
-        Assert.assertEquals("full", config.verification());
+        Assert.assertEquals(LargeSegmentsConfig.Verification.FULL, config.verification());
         Assert.assertEquals(2, config.fullCheckInterval());
         Assert.assertFalse(config.preferSqliteArtifact());
     }
@@ -75,7 +75,7 @@ public class LargeSegmentsConfigTest {
             Assert.assertTrue(expected.getMessage().contains("storagePath"));
         }
         try {
-            LargeSegmentsConfig.builder().verification("unknown").build();
+            LargeSegmentsConfig.builder().verification(null).build();
             Assert.fail("Expected invalid verification to fail");
         } catch (IllegalArgumentException expected) {
             Assert.assertTrue(expected.getMessage().contains("verification"));

@@ -138,7 +138,7 @@ public class SqliteSynchronizerTest {
         _root = LocalLargeSegmentStorageRoot.open(folder.getRoot().toPath().resolve("storage"), "ext4");
         TokenSource tokens = Mockito.mock(TokenSource.class);
         Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null, "env-one"));
-        _storage = new SqliteLargeSegmentStorage(_root, tokens, CLOCK, "quick", 10, preferArtifact);
+        _storage = new SqliteLargeSegmentStorage(() -> _root, tokens, CLOCK, LargeSegmentsConfig.Verification.QUICK, 10, preferArtifact);
         LargeSegmentHttpClient http = new LargeSegmentHttpClient(HttpClients.custom()
                 .disableAutomaticRetries().disableContentCompression().disableRedirectHandling().build(), tokens);
         _synchronizer = new LargeSegmentSynchronizer(_storage,
