@@ -2,6 +2,7 @@ package io.split.integrations;
 
 import io.split.client.impressions.Impression;
 import io.split.client.impressions.ImpressionListener;
+import org.codehaus.mojo.animal_sniffer.IgnoreJRERequirement;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -29,6 +30,7 @@ public class NewRelicListener implements ImpressionListener {
     }
 
     @Override
+    @IgnoreJRERequirement
     public void log(Impression impression) {
         try {
             String entryKey = String.format("split.%s", impression.split());
