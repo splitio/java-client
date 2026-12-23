@@ -18,9 +18,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -377,6 +379,84 @@ public class InMemoryLargeSegmentStorageTest {
             Assert.assertTrue(storage._capacityLogDiagnostics.size() <= InMemoryLargeSegmentStorage.CAPACITY_LOG_CACHE_SIZE);
         } finally {
             logger.setLevel(previous);
+        }
+    }
+
+    /** Covers concurrent capacity-log removal and eviction at the full-cache boundary. */
+    @Test
+    public void concurrentCapacityLogRemovalAndEvictionDoesNotThrow() throws Exception {
+        Logger logger = Logger.getLogger(InMemoryLargeSegmentStorage.class);
+        Level previous = logger.getLevel();
+        logger.setLevel(Level.OFF);
+        try {
+            CoordinatedDiagnosticsMap diagnostics = new CoordinatedDiagnosticsMap();
+            InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(0, diagnostics);
+            Assert.assertFalse(storage.canAdmit("segment", 1));
+            diagnostics.arm();
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread evictor = new Thread(() -> {
+                try {
+                    storage.canAdmit("new-segment", 1);
+                } catch (Throwable e) {
+                    failure.set(e);
+                }
+            });
+            evictor.start();
+            Assert.assertTrue(diagnostics.awaitSizeCheck());
+            storage.remove("segment");
+            evictor.join(2000);
+            Assert.assertFalse(evictor.isAlive());
+            Assert.assertNull(String.valueOf(failure.get()), failure.get());
+        } finally {
+            logger.setLevel(previous);
+        }
+    }
+
+    private static final class CoordinatedDiagnosticsMap extends ConcurrentHashMap<String, String> {
+        private final CountDownLatch _sizeChecked = new CountDownLatch(1);
+        private final CountDownLatch _empty = new CountDownLatch(1);
+        private volatile boolean _armed;
+        private volatile boolean _evicting;
+
+        private void arm() {
+            _armed = true;
+        }
+
+        private boolean awaitSizeCheck() throws InterruptedException {
+            return _sizeChecked.await(1, TimeUnit.SECONDS);
+        }
+
+        @Override
+        public int size() {
+            if (_armed) {
+                _armed = false;
+                _evicting = true;
+                _sizeChecked.countDown();
+                return InMemoryLargeSegmentStorage.CAPACITY_LOG_CACHE_SIZE;
+            }
+            return super.size();
+        }
+
+        @Override
+        public Enumeration<String> keys() {
+            if (_evicting) {
+                _evicting = false;
+                try {
+                    _empty.await(1, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return super.keys();
+        }
+
+        @Override
+        public String remove(Object key) {
+            String removed = super.remove(key);
+            if (super.isEmpty()) {
+                _empty.countDown();
+            }
+            return removed;
         }
     }
 

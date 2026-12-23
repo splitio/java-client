@@ -34,13 +34,18 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
     private final long _maxKeys;
     private long _totalKeys;
     static final int CAPACITY_LOG_CACHE_SIZE = 1000;
-    final ConcurrentHashMap<String, String> _capacityLogDiagnostics = new ConcurrentHashMap<>();
+    final ConcurrentHashMap<String, String> _capacityLogDiagnostics;
 
     public InMemoryLargeSegmentStorage(long maxKeys) {
+        this(maxKeys, new ConcurrentHashMap<>());
+    }
+
+    InMemoryLargeSegmentStorage(long maxKeys, ConcurrentHashMap<String, String> capacityLogDiagnostics) {
         if (maxKeys < 0) {
             throw new IllegalArgumentException("maxKeys must be non-negative");
         }
         _maxKeys = maxKeys;
+        _capacityLogDiagnostics = capacityLogDiagnostics;
     }
 
     @Override
@@ -244,8 +249,8 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
 
     @Override
     public void remove(String name) {
-        _capacityLogDiagnostics.remove(name);
         synchronized (_writerLock) {
+            _capacityLogDiagnostics.remove(name);
             AtomicReference<Generation> removed = _segments.remove(name);
             if (removed != null) {
                 _totalKeys -= keyCount(removed.get());
