@@ -107,6 +107,15 @@ public class SqliteLargeSegmentStorageTest {
                 stream("a\n")) instanceof LargeSegmentProducerStorage.Invalid);
         Assert.assertTrue(_storage.adoptFile(foreign, "segment", -1, 1, 1, stream("a\n"))
                 instanceof LargeSegmentProducerStorage.StaleCommit);
+        Assert.assertTrue(_storage.setEmpty(foreign, "segment", -1, 1)
+                instanceof LargeSegmentProducerStorage.StaleCommit);
+        byte[] oversized = new byte[251];
+        java.util.Arrays.fill(oversized, (byte) 'a');
+        Assert.assertTrue(_storage.applySnapshot(_storage.commitToken("segment"), "segment", -1, 1, 1,
+                stream(new String(oversized, StandardCharsets.UTF_8) + "\n"))
+                instanceof LargeSegmentProducerStorage.Invalid);
+        Assert.assertTrue(_storage.applySnapshot(_storage.commitToken("segment"), "segment", -1, 1, 1,
+                stream("a\nb\n")) instanceof LargeSegmentProducerStorage.Invalid);
 
         Assert.assertTrue(_storage.applyDeltaChain("segment", -1, 1, Collections.singletonList(
                 new LargeSegmentProducerStorage.DeltaHop(-1, 1, stream("+a\n"))))
@@ -118,6 +127,17 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertTrue(_storage.applyDeltaChain("segment", 1, 2, Collections.singletonList(
                 new LargeSegmentProducerStorage.DeltaHop(99, 2, stream("+b\n"))))
                 instanceof LargeSegmentProducerStorage.Invalid);
+        Assert.assertTrue(_storage.applyDeltaChain("segment", 1, 2, Collections.singletonList(
+                new LargeSegmentProducerStorage.DeltaHop(1, 2, stream("+b\n+a\n"))))
+                instanceof LargeSegmentProducerStorage.Invalid);
+        Assert.assertTrue(_storage.applyDeltaChain("segment", 1, 2, Collections.singletonList(
+                new LargeSegmentProducerStorage.DeltaHop(1, 2,
+                        new ByteArrayInputStream(new byte[] {'+', (byte) 0xC3, '\n'}))))
+                instanceof LargeSegmentProducerStorage.Invalid);
+        Assert.assertTrue(_storage.applyDeltaChain("segment", 1, 2, Collections.singletonList(
+                new LargeSegmentProducerStorage.DeltaHop(1, 2, stream("+aa\n"))))
+                instanceof LargeSegmentProducerStorage.Committed);
+        Assert.assertTrue(_storage.contains("segment", "aa").isMember());
     }
 
     /** Verifies initialization failures and closed storage degrade without exceptions. */
@@ -247,6 +267,19 @@ public class SqliteLargeSegmentStorageTest {
                 instanceof LargeSegmentProducerStorage.StaleCommit);
         Assert.assertTrue(_storage.contains("segment", "b").isMember());
         Assert.assertTrue(_storage.contains("segment", "c").isMember());
+    }
+
+    /** Verifies the previous database is removed after a successful generation swap. */
+    @Test
+    public void snapshotSwapDeletesOldDatabase() throws Exception {
+        newStorage("quick", 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        Path oldDatabase = onlyDatabase();
+
+        commitSnapshot("segment", 1, 2, "b");
+
+        Assert.assertFalse(Files.exists(oldDatabase));
+        Assert.assertTrue(_storage.contains("segment", "b").isMember());
     }
 
     /** Verifies strict ordering and declared-count enforcement during a snapshot build. */

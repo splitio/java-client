@@ -102,7 +102,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 try {
                     return new LookupResult(State.VALID, generation._cn, key != null && pool.contains(key));
                 } finally {
-                    generation.endRead();
+                    deleteRecursively(generation.endRead());
                 }
             } catch (SQLException | RuntimeException e) {
                 LOG.warn("Large segment {} SQLite lookup failed", name, e);
@@ -168,7 +168,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             return new Invalid(SNAPSHOT_INVALID);
         }
         BuildStart start = commitStart(token);
-        if (start == null) {
+        if (start == null || !canCommit(name, start, expectedStartCn)) {
             closeQuietly(stream);
             return new StaleCommit();
         }
@@ -193,7 +193,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             return new Invalid("sqlite_artifact_invalid");
         }
         BuildStart start = commitStart(token);
-        if (start == null) {
+        if (start == null || !canCommit(name, start, expectedStartCn)) {
             closeQuietly(stream);
             return new StaleCommit();
         }
@@ -227,6 +227,10 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 || start._generation._path == null) {
             closeHops(orderedHops);
             return new Invalid(DELTA_INVALID);
+        }
+        if (!canCommit(name, start, expectedStartCn)) {
+            closeHops(orderedHops);
+            return new StaleCommit();
         }
         Path directory = nextGenerationDirectory(name, targetCn);
         Path file = directory.resolve("keys.sqlite");
@@ -564,7 +568,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
 
     private void retire(Generation generation) {
         if (generation != null) {
-            generation.retire();
+            deleteRecursively(generation.retire());
         }
     }
 
@@ -573,7 +577,10 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         synchronized (_writerLock) {
             _closed = true;
             for (AtomicReference<Generation> slot : _segments.values()) {
-                retire(slot.get());
+                Generation generation = slot.get();
+                if (generation != null) {
+                    generation.close();
+                }
             }
             _segments.clear();
         }
@@ -735,18 +742,33 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             return _pool;
         }
 
-        private synchronized void endRead() {
+        private synchronized Path endRead() {
             _readers--;
             if (_readers == 0 && _retired) {
+                if (_pool != null) {
+                    _pool.close();
+                }
+                return _path;
+            }
+            return null;
+        }
+
+        private synchronized void close() {
+            _retired = true;
+            if (_pool != null) {
                 _pool.close();
             }
         }
 
-        private synchronized void retire() {
+        private synchronized Path retire() {
             _retired = true;
-            if (_readers == 0 && _pool != null) {
-                _pool.close();
+            if (_readers == 0) {
+                if (_pool != null) {
+                    _pool.close();
+                }
+                return _path;
             }
+            return null;
         }
     }
 
