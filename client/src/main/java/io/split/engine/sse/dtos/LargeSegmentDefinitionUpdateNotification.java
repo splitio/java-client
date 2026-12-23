@@ -13,6 +13,8 @@ public final class LargeSegmentDefinitionUpdateNotification extends IncomingNoti
     public static final String TYPE_V2 = "LS_DEFINITION_UPDATE_V2";
     /** Legacy V1 wire type. */
     public static final String TYPE_V1 = "LS_DEFINITION_UPDATE";
+    /** Maximum entries retained before the notification falls back to a full sweep. */
+    public static final int MAX_ENTRIES = 1000;
 
     private final String _notificationType;
     private final List<Entry> _entries;
@@ -28,7 +30,9 @@ public final class LargeSegmentDefinitionUpdateNotification extends IncomingNoti
     public LargeSegmentDefinitionUpdateNotification(String notificationType, String channel, List<Entry> entries) {
         super(null, channel);
         _notificationType = notificationType;
-        _entries = entries == null ? null : Collections.unmodifiableList(new ArrayList<>(entries));
+        _entries = entries == null || entries.size() > MAX_ENTRIES
+                ? null
+                : Collections.unmodifiableList(new ArrayList<>(entries));
     }
 
     /** Returns the marker that triggers a debounced fallback sweep. */

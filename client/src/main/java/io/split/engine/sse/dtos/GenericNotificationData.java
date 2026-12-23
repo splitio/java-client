@@ -1,5 +1,6 @@
 package io.split.engine.sse.dtos;
 
+import com.google.gson.annotations.JsonAdapter;
 import com.google.gson.annotations.SerializedName;
 
 import java.util.ArrayList;
@@ -22,6 +23,7 @@ public class GenericNotificationData {
     @SerializedName("c")
     private Integer compressType;
     @SerializedName("ls")
+    @JsonAdapter(BoundedLargeSegmentEntriesAdapter.class)
     private List<LargeSegmentDefinitionUpdateNotification.Entry> largeSegments;
 
     private GenericNotificationData (Long changeNumber,
@@ -47,7 +49,10 @@ public class GenericNotificationData {
         this.previousChangeNumber = previousChangeNumber;
         this.featureFlagDefinition = data;
         this.compressType = compressType;
-        this.largeSegments = largeSegments == null ? null : new ArrayList<>(largeSegments);
+        this.largeSegments = largeSegments == null
+                || largeSegments.size() > LargeSegmentDefinitionUpdateNotification.MAX_ENTRIES
+                ? null
+                : new ArrayList<>(largeSegments);
     }
 
     public long getChangeNumber() {

@@ -98,6 +98,35 @@ public class LargeSegmentNotificationParserTest {
         Assert.assertEquals("a", built.getLargeSegments().get(0).getName());
     }
 
+    /** Verifies entry limits are enforced during parsing and by both defensive constructors. */
+    @Test
+    public void excessiveEntriesProduceFallbackInsteadOfRetainingUnboundedLists() throws Exception {
+        LargeSegmentDefinitionUpdateNotification atLimit = parse(entriesPayload(
+                LargeSegmentDefinitionUpdateNotification.MAX_ENTRIES));
+        Assert.assertEquals(LargeSegmentDefinitionUpdateNotification.MAX_ENTRIES, atLimit.getEntries().size());
+        LargeSegmentDefinitionUpdateNotification overLimit = parse(entriesPayload(
+                LargeSegmentDefinitionUpdateNotification.MAX_ENTRIES + 1));
+        Assert.assertNull(overLimit.getEntries());
+
+        List<LargeSegmentDefinitionUpdateNotification.Entry> entries = java.util.Collections.nCopies(
+                LargeSegmentDefinitionUpdateNotification.MAX_ENTRIES + 1,
+                new LargeSegmentDefinitionUpdateNotification.Entry("a", 1L, 1L));
+        Assert.assertNull(new LargeSegmentDefinitionUpdateNotification(
+                LargeSegmentDefinitionUpdateNotification.TYPE_V2, "channel", entries).getEntries());
+        Assert.assertNull(GenericNotificationData.builder().largeSegments(entries).build().getLargeSegments());
+    }
+
+    private static String entriesPayload(int count) {
+        StringBuilder data = new StringBuilder("{\"type\":\"LS_DEFINITION_UPDATE_V2\",\"cn\":10,\"ls\":[");
+        for (int i = 0; i < count; i++) {
+            if (i > 0) {
+                data.append(',');
+            }
+            data.append("{\"n\":\"seg").append(i).append("\",\"cn\":11,\"i\":50}");
+        }
+        return data.append("]}").toString();
+    }
+
     private LargeSegmentDefinitionUpdateNotification parse(String data) throws Exception {
         String escaped = data.replace("\\", "\\\\").replace("\"", "\\\"");
         return (LargeSegmentDefinitionUpdateNotification) _parser.parseMessage(
