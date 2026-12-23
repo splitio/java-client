@@ -25,6 +25,9 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.GZIPInputStream;
@@ -388,26 +391,22 @@ public class InMemoryLargeSegmentStorageTest {
         Logger logger = Logger.getLogger(InMemoryLargeSegmentStorage.class);
         Level previous = logger.getLevel();
         logger.setLevel(Level.OFF);
+        ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "capacity-log-eviction-test");
+            thread.setDaemon(true);
+            return thread;
+        });
         try {
             CoordinatedDiagnosticsMap diagnostics = new CoordinatedDiagnosticsMap();
             InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(0, diagnostics);
             Assert.assertFalse(storage.canAdmit("segment", 1));
             diagnostics.arm();
-            AtomicReference<Throwable> failure = new AtomicReference<>();
-            Thread evictor = new Thread(() -> {
-                try {
-                    storage.canAdmit("new-segment", 1);
-                } catch (Throwable e) {
-                    failure.set(e);
-                }
-            });
-            evictor.start();
+            Future<?> evictor = executor.submit(() -> storage.canAdmit("new-segment", 1));
             Assert.assertTrue(diagnostics.awaitSizeCheck());
             storage.remove("segment");
-            evictor.join(2000);
-            Assert.assertFalse(evictor.isAlive());
-            Assert.assertNull(String.valueOf(failure.get()), failure.get());
+            evictor.get(2, TimeUnit.SECONDS);
         } finally {
+            executor.shutdownNow();
             logger.setLevel(previous);
         }
     }

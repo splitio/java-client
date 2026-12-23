@@ -45,7 +45,7 @@ public class LargeSegmentMatcher implements Matcher {
                 if (evaluationContext.getLargeSegmentCorruptionHandler() != null) {
                     try {
                         evaluationContext.getLargeSegmentCorruptionHandler().accept(_largeSegmentName);
-                    } catch (RuntimeException e) {
+                    } catch (Throwable e) {
                         warnHandlerFailureOnce(evaluationContext, e);
                     }
                 }
@@ -61,7 +61,7 @@ public class LargeSegmentMatcher implements Matcher {
         }
     }
 
-    private void warnHandlerFailureOnce(EvaluationContext evaluationContext, RuntimeException error) {
+    private void warnHandlerFailureOnce(EvaluationContext evaluationContext, Throwable error) {
         if (shouldWarn(evaluationContext, "corruption_handler_failed")) {
             _log.warn("Large segment '{}' corruption handler failed; evaluation will return {}.",
                     _largeSegmentName, Labels.LS_CORRUPT, error);
