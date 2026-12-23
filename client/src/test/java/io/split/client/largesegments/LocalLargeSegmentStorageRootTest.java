@@ -7,10 +7,8 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -91,17 +89,19 @@ public class LocalLargeSegmentStorageRootTest {
     @Test
     public void secondJvmLockIsRejected() throws Exception {
         Path root = folder.getRoot().toPath().resolve("jvm-lock");
+        Path signal = folder.getRoot().toPath().resolve("jvm-lock-signal");
         String executable = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT)
                 .contains("win") ? "java.exe" : "java";
         String java = new File(new File(System.getProperty("java.home"), "bin"), executable).getAbsolutePath();
-        String classpath = new File("target/test-classes").getAbsolutePath() + File.pathSeparator
+        String classpath = System.getProperty("java.class.path") + File.pathSeparator
+                + new File("target/test-classes").getAbsolutePath() + File.pathSeparator
                 + new File("target/classes").getAbsolutePath();
+        File processOutput = folder.newFile("jvm-lock-output");
         Process process = new ProcessBuilder(java, "-cp", classpath,
-                "io.split.client.largesegments.LocalLargeSegmentStorageRootLockHolder", root.toString())
-                .redirectErrorStream(true).start();
+                "io.split.client.largesegments.LocalLargeSegmentStorageRootLockHolder", root.toString(),
+                signal.toString()).redirectErrorStream(true).redirectOutput(processOutput).start();
         try {
-            InputStream output = process.getInputStream();
-            Assert.assertEquals("locked", awaitLockSignal(process, output));
+            Assert.assertEquals("locked", awaitLockSignal(process, signal, processOutput));
             LocalLargeSegmentStorageRoot storage = LocalLargeSegmentStorageRoot.open(root, "ext4");
             Assert.assertFalse(storage.isEnabled());
         } finally {
@@ -259,20 +259,16 @@ public class LocalLargeSegmentStorageRootTest {
         storage.close();
     }
 
-    private static String awaitLockSignal(Process process, InputStream output)
+    private static String awaitLockSignal(Process process, Path signal, File processOutput)
             throws IOException, InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        ByteArrayOutputStream received = new ByteArrayOutputStream();
         while (System.nanoTime() < deadline) {
-            while (output.available() > 0) {
-                int current = output.read();
-                if (current == '\n') {
-                    return new String(received.toByteArray(), StandardCharsets.UTF_8).trim();
-                }
-                received.write(current);
+            if (Files.exists(signal)) {
+                return new String(Files.readAllBytes(signal), StandardCharsets.UTF_8).trim();
             }
             if (!process.isAlive()) {
-                return new String(received.toByteArray(), StandardCharsets.UTF_8).trim();
+                throw new AssertionError("External JVM exited before acquiring the lock: "
+                        + new String(Files.readAllBytes(processOutput.toPath()), StandardCharsets.UTF_8));
             }
             Thread.sleep(50);
         }
@@ -296,8 +292,7 @@ final class LocalLargeSegmentStorageRootLockHolder {
         if (!storage.isEnabled()) {
             throw new IllegalStateException("Unable to acquire lock");
         }
-        System.out.println("locked");
-        System.out.flush();
+        Files.write(Paths.get(args[1]), "locked".getBytes(StandardCharsets.UTF_8));
         try {
             Thread.sleep(5000);
         } catch (InterruptedException e) {
