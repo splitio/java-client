@@ -722,6 +722,32 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Covers terminal RFD responses with no automatic retry and explicit external recovery. */
+    @Test
+    public void terminalRfdHttpFailuresDoNotRetry() throws Exception {
+        assertTerminalRfdDoesNotRetry(400, 1);
+        assertTerminalRfdDoesNotRetry(204, 1);
+        assertTerminalRfdDoesNotRetry(401, 2);
+    }
+
+    private static void assertTerminalRfdDoesNotRetry(int status, int expectedRequests) throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            if (status == 401) {
+                Mockito.when(fixture.tokens.refresh(Mockito.any())).thenReturn(new Grant("new-jwt", Long.MAX_VALUE, null));
+                fixture.server.enqueue(new MockResponse().setResponseCode(status));
+            }
+            fixture.server.enqueue(new MockResponse().setResponseCode(status));
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.server.getRequestCount() == expectedRequests);
+            Thread.sleep(1200);
+            Assert.assertEquals(expectedRequests, fixture.server.getRequestCount());
+
+            fixture.server.enqueue(new MockResponse().setResponseCode(304));
+            fixture.synchronizer.sweep();
+            await(() -> fixture.server.getRequestCount() == expectedRequests + 1);
+        }
+    }
+
     /** Covers forbiddenDefinitionRetries. */
     @Test
     public void forbiddenDefinitionRetries() throws Exception {
@@ -1280,6 +1306,7 @@ public class LargeSegmentSynchronizerTest {
     private static final class Fixture implements AutoCloseable {
         final MockWebServer server = new MockWebServer();
         final LargeSegmentHttpClient httpClient;
+        final TokenSource tokens;
         final InMemoryLargeSegmentStorage storage;
         final LargeSegmentSynchronizer synchronizer;
 
@@ -1304,7 +1331,7 @@ public class LargeSegmentSynchronizerTest {
                 LargeSegmentSynchronizer.ContentDownloader contentClient, Runnable beforeSlotLock) throws Exception {
             this.storage = storage;
             server.start();
-            TokenSource tokens = Mockito.mock(TokenSource.class);
+            tokens = Mockito.mock(TokenSource.class);
             Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null));
             httpClient = new LargeSegmentHttpClient(HttpClients.custom()
                     .disableAutomaticRetries().disableContentCompression().disableRedirectHandling().build(), tokens);
