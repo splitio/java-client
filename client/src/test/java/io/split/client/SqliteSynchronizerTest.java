@@ -230,6 +230,42 @@ public class SqliteSynchronizerTest {
                 _storage.contains("empty-overflow", "a").state());
     }
 
+    /** Verifies unsupported filesystems disable large segments without mapping to a missing engine. */
+    @Test
+    public void unsupportedFilesystemUsesNotReady() throws Exception {
+        _root = LocalLargeSegmentStorageRoot.open(folder.getRoot().toPath().resolve("storage"), "unsupported");
+        TokenSource tokens = Mockito.mock(TokenSource.class);
+        Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null, "env-one"));
+        _storage = new SqliteLargeSegmentStorage(() -> _root, tokens, CLOCK,
+                LargeSegmentsConfig.Verification.QUICK, 10, true);
+
+        LargeSegmentConsumerStorage.LookupResult result = _storage.contains("segment", "a");
+
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY, result.state());
+        Assert.assertFalse(_storage.isEngineMissing());
+    }
+
+    /** Verifies a held lock disables only the contending storage instance. */
+    @Test
+    public void heldLockUsesNotReady() throws Exception {
+        newFixture(true);
+        Assert.assertNotNull(_storage.commitToken("segment"));
+        LocalLargeSegmentStorageRoot contending = LocalLargeSegmentStorageRoot.open(_root.path());
+        Assert.assertFalse(contending.isEnabled());
+        TokenSource tokens = Mockito.mock(TokenSource.class);
+        Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null, "env-one"));
+        SqliteLargeSegmentStorage contender = new SqliteLargeSegmentStorage(() -> contending, tokens, CLOCK,
+                LargeSegmentsConfig.Verification.QUICK, 10, true);
+        try {
+            LargeSegmentConsumerStorage.LookupResult result = contender.contains("segment", "a");
+            Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY, result.state());
+            Assert.assertFalse(contender.isEngineMissing());
+        } finally {
+            contender.close();
+            contending.close();
+        }
+    }
+
     /** Verifies unsupported temporary downloads fall back to the legacy in-memory path. */
     @Test
     public void unsupportedTemporaryDownloadsUseLegacyPath() throws Exception {
@@ -365,6 +401,35 @@ public class SqliteSynchronizerTest {
                 + "\"sn\":{\"u\":\"" + _server.url("/text-snapshot") + "\",\"f\":0,\"c\":0,\"k\":1},"
                 + "\"dl\":[{\"u\":\"" + _server.url("/delta") + "\",\"f\":0,\"c\":0,\"k\":1,"
                 + "\"sc\":1,\"tc\":2}]}";
+    }
+
+    /** Verifies shutdown during a download preserves committed data and releases the storage lock. */
+    @Test
+    public void shutdownDuringDownloadKeepsCommittedDataAndReleasesLock() throws Exception {
+        newFixture(true);
+        Assert.assertTrue(_storage.applySnapshot(_storage.commitToken("segment"), "segment", -1, 1, 1,
+                new java.io.ByteArrayInputStream("a\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                instanceof LargeSegmentProducerStorage.Committed);
+        String definition = "{\"v\":2,\"t\":\"LS_NEW_DEFINITION\",\"cn\":2,"
+                + "\"sn\":{\"u\":\"" + _server.url("/slow-snapshot") + "\",\"f\":0,\"c\":0,\"k\":1},\"dl\":[]}";
+        _server.enqueue(new MockResponse().setBody(definition));
+        _server.enqueue(new MockResponse().setBody("b\n").throttleBody(1, 1, TimeUnit.SECONDS));
+        _synchronizer.onDefinitionsChanged(Collections.singleton("segment"));
+        Assert.assertNotNull(_server.takeRequest(5, TimeUnit.SECONDS));
+        Assert.assertNotNull(_server.takeRequest(5, TimeUnit.SECONDS));
+
+        _synchronizer.shutdown();
+        _storage.close();
+        _root.close();
+
+        _root = LocalLargeSegmentStorageRoot.open(folder.getRoot().toPath().resolve("storage"), "ext4");
+        Assert.assertTrue(_root.isEnabled());
+        TokenSource tokens = Mockito.mock(TokenSource.class);
+        Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null, "env-one"));
+        _storage = new SqliteLargeSegmentStorage(() -> _root, tokens, CLOCK,
+                LargeSegmentsConfig.Verification.QUICK, 10, true);
+        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+        Assert.assertEquals(1, _storage.changeNumber("segment"));
     }
 
     private void newFixture(boolean preferArtifact) throws Exception {

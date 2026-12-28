@@ -99,9 +99,9 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
 
     private static LocalLargeSegmentStorageRoot disabled(Path root, String reason, Exception failure) {
         if (failure == null) {
-            LOG.warn("Large-segment local storage is disabled: {}", reason);
+            LOG.error("Large-segment local storage is disabled: {}", reason);
         } else {
-            LOG.warn("Large-segment local storage is disabled: " + reason, failure);
+            LOG.error("Large-segment local storage is disabled: " + reason, failure);
         }
         return new LocalLargeSegmentStorageRoot(root, false, null, null);
     }

@@ -402,6 +402,13 @@ public final class LargeSegmentSynchronizer {
         _syncExecutor.shutdownNow();
         _pollExecutor.shutdownNow();
         try {
+            if (!_syncExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
+                LOG.warn("Timed out waiting for large-segment writer synchronization to stop");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        try {
             _httpClient.close();
         } catch (IOException e) {
             LOG.warn("Error closing large segment HTTP client during shutdown", e);

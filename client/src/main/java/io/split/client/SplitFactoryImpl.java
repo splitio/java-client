@@ -633,6 +633,13 @@ public class SplitFactoryImpl implements SplitFactory {
         } catch (IOException e) {
             _log.error("We could not shutdown split", e);
         } finally {
+            if (_largeSegmentSynchronizer != null) {
+                try {
+                    _largeSegmentSynchronizer.shutdown();
+                } catch (RuntimeException e) {
+                    _log.warn("Unable to shutdown large-segment synchronization", e);
+                }
+            }
             closeLocalStorageRoot();
         }
         _apiKeyCounter.remove(_apiToken);

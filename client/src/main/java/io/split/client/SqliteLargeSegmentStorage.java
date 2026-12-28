@@ -700,8 +700,11 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             }
             try {
                 _root = _rootSupplier.get();
-                if (_root == null || !_root.isEnabled()) {
+                if (_root == null) {
                     _engineMissing = true;
+                    return false;
+                }
+                if (!_root.isEnabled()) {
                     return false;
                 }
                 Grant grant = _tokens.current();
@@ -817,7 +820,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     }
 
     private boolean canCommit(String name, BuildStart start, long expectedStartCn) {
-        return _segments.get(name) == start._slot && start._slot.get() == start._generation
+        return !_closed && _segments.get(name) == start._slot && start._slot.get() == start._generation
                 && changeNumber(start._generation) == expectedStartCn;
     }
 

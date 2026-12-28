@@ -181,7 +181,7 @@ public class SplitFactoryLargeSegmentTest {
                 new LargeSegmentMatcher("vip").match("key", null, null, evaluationContext);
                 Assert.fail("expected LargeSegmentNotReadyException");
             } catch (LargeSegmentNotReadyException expected) {
-                Assert.assertEquals(Labels.LS_ENGINE_MISSING, expected.getLabel());
+                Assert.assertEquals(Labels.LS_NOT_READY, expected.getLabel());
             }
         } finally {
             factory.destroy();
