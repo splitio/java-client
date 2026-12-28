@@ -205,7 +205,7 @@ public final class LargeSegmentSynchronizer {
                 cancelAndRemove(name);
             }
             for (String name : added) {
-                trigger(name, UNKNOWN_TARGET_CN, true);
+                trigger(name, UNKNOWN_TARGET_CN, false);
             }
             evictIdleSlots();
         }
@@ -566,7 +566,7 @@ public final class LargeSegmentSynchronizer {
                     () -> downloadAndApplyDelta(slot, state, definition.changeNumber, chain), _syncExecutor)
                     .thenCompose(deltaOutcome -> {
                         if (deltaOutcome._kind == OutcomeKind.SUCCESS || deltaOutcome._kind == OutcomeKind.STALE
-                                || deltaOutcome._kind == OutcomeKind.CAPACITY) {
+                                || deltaOutcome._kind == OutcomeKind.CAPACITY || deltaOutcome._forceFullOnRetry) {
                             return CompletableFuture.completedFuture(deltaOutcome);
                         }
                         return CompletableFuture.supplyAsync(
@@ -713,6 +713,13 @@ public final class LargeSegmentSynchronizer {
 
     private Outcome downloadAndApplyDelta(Slot slot, RunState state, long targetCn,
                                           List<LargeSegmentDefinitionV2.File> files) {
+        if (!isRunCurrent(slot, state._generation)) {
+            return Outcome.success();
+        }
+        if (_storage instanceof SqliteArtifactStorage
+                && !((SqliteArtifactStorage) _storage).ensureFresh(slot._name)) {
+            return Outcome.retryFull(null).withDiagnostics("storage", "stale_storage", null, null);
+        }
         List<LargeSegmentProducerStorage.DeltaHop> hops = new ArrayList<>();
         boolean applied = false;
         try {

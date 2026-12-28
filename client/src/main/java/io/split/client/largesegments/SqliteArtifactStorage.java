@@ -36,6 +36,11 @@ public interface SqliteArtifactStorage {
         throw new IOException("temporary_downloads_unsupported");
     }
 
+    /** Returns whether the committed database is fresh enough for a delta, verifying it when necessary. */
+    default boolean ensureFresh(String name) {
+        return true;
+    }
+
     /** Validates and adopts a downloaded SQLite artifact, or returns Invalid for text-snapshot fallback. */
     LargeSegmentProducerStorage.ApplyResult adoptFile(
             LargeSegmentProducerStorage.CommitToken token, String name, long expectedStartCn, long targetCn, long k,

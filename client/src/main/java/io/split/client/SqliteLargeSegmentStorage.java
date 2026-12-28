@@ -42,6 +42,8 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -60,6 +62,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private static final int MAX_KEY_BYTES = 250;
     private static final int MAX_SEGMENTS = 10_000;
     private static final int READER_POOL_SIZE = 2;
+    private static final long VERIFICATION_IDLE_WAIT_MS = 1_000;
     private static final byte[] SQLITE_HEADER = "SQLite format 3\0".getBytes(StandardCharsets.ISO_8859_1);
 
     private final Supplier<LocalLargeSegmentStorageRoot> _rootSupplier;
@@ -73,6 +76,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private final ConcurrentHashMap<String, AtomicReference<Generation>> _segments = new ConcurrentHashMap<>();
     private final Set<String> _capacityLogSuppressions = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, String> _diskSpaceDiagnostics = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, CompletableFuture<Boolean>> _freshChecks = new ConcurrentHashMap<>();
     private final List<Generation> _pendingRetirements = new ArrayList<>();
     private final Object _writerLock = new Object();
     private final AtomicLong _buildCounter = new AtomicLong();
@@ -81,6 +85,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private volatile boolean _initialized;
     private volatile boolean _closed;
     private volatile boolean _engineMissing;
+    private volatile Thread _verificationThread;
     private volatile String _lastInitializationDiagnostic;
     private boolean _directoryFsyncUnsupported;
     private LocalLargeSegmentStorageRoot _root;
@@ -419,6 +424,128 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     }
 
     @Override
+    public boolean ensureFresh(String name) {
+        if (name == null || !ensureInitialized()) {
+            return false;
+        }
+        if (_verification == LargeSegmentsConfig.Verification.QUICK) {
+            return true;
+        }
+        AtomicReference<Generation> slot = _segments.get(name);
+        Generation generation = slot == null ? null : slot.get();
+        if (generation == null || (generation._state != State.VALID && generation._state != State.EMPTY)) {
+            return false;
+        }
+        if (isFresh(generation)) {
+            return true;
+        }
+        CompletableFuture<Boolean> check = new CompletableFuture<>();
+        CompletableFuture<Boolean> existing = _freshChecks.computeIfAbsent(name, ignored -> check);
+        if (existing != check) {
+            try {
+                return existing.get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            } catch (ExecutionException e) {
+                return false;
+            }
+        }
+        boolean result = false;
+        try {
+            result = verifyFresh(name, slot, generation);
+            return result;
+        } finally {
+            check.complete(result);
+            _freshChecks.remove(name, check);
+        }
+    }
+
+    private boolean isFresh(Generation generation) {
+        if (generation._state == State.EMPTY) {
+            return true;
+        }
+        long verifiedAt = generation._verifiedAt;
+        long now = _clock.millis();
+        return verifiedAt > 0 && now >= verifiedAt && now - verifiedAt < _fullCheckInterval;
+    }
+
+    private boolean verifyFresh(String name, AtomicReference<Generation> slot, Generation generation) {
+        synchronized (_writerLock) {
+            if (_closed || _segments.get(name) != slot || slot.get() != generation) {
+                return false;
+            }
+            if (isFresh(generation)) {
+                return true;
+            }
+            try {
+                String error = validateArtifact(generation._path, generation._keyCount, true);
+                if (error == null) {
+                    generation._verifiedAt = _clock.millis();
+                    return true;
+                }
+                LOG.warn("Large segment {} full verification failed ({})", name, error);
+            } catch (IOException | SQLException | RuntimeException e) {
+                LOG.warn("Large segment {} full verification failed ({})", name, e.getClass().getSimpleName());
+            }
+            markCorrupt(name, generation);
+            return false;
+        }
+    }
+
+    private void startBackgroundVerification() {
+        if (_verification != LargeSegmentsConfig.Verification.FULL) {
+            return;
+        }
+        _verificationThread = new Thread(this::verificationLoop, "split-large-segment-sqlite-verifier");
+        _verificationThread.setDaemon(true);
+        _verificationThread.start();
+    }
+
+    private void verificationLoop() {
+        while (!_closed) {
+            try {
+                if (!verifyNextSegment()) {
+                    awaitVerificationWork();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (RuntimeException e) {
+                LOG.warn("Large segment background verification failed ({})", e.getClass().getSimpleName());
+                try {
+                    awaitVerificationWork();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+    }
+
+    private void awaitVerificationWork() throws InterruptedException {
+        synchronized (_writerLock) {
+            if (!_closed) {
+                _writerLock.wait(VERIFICATION_IDLE_WAIT_MS);
+            }
+        }
+    }
+
+    boolean verifyNextSegment() {
+        if (_closed || _verification != LargeSegmentsConfig.Verification.FULL) {
+            return false;
+        }
+        for (Map.Entry<String, AtomicReference<Generation>> entry : _segments.entrySet()) {
+            Generation generation = entry.getValue().get();
+            if (generation != null && generation._state == State.VALID && !isFresh(generation)) {
+                verifyFresh(entry.getKey(), entry.getValue(), generation);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
     public boolean preferSqliteArtifact() {
         return _preferSqliteArtifact;
     }
@@ -541,10 +668,11 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                     initializationFailed("root_initialize", null);
                     return false;
                 }
-                loadState();
                 deleteRecursively(_root.path().resolve("tmp"));
+                loadState();
                 _lastInitializationDiagnostic = null;
                 _initialized = true;
+                startBackgroundVerification();
                 return true;
             } catch (IOException | RuntimeException e) {
                 initializationFailed("initialization", e);
@@ -565,30 +693,50 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private void loadState() throws IOException {
         LocalLargeSegmentStorageRoot.State state = _root.readState(_clock);
         _stateSeq = state.seq;
+        boolean removedCorrupt = false;
         for (Map.Entry<String, LocalLargeSegmentStorageRoot.SegmentState> entry : state.segments.entrySet()) {
             LocalLargeSegmentStorageRoot.SegmentState saved = entry.getValue();
-            if (saved.store == null || saved.store.build < 0) {
-                continue;
-            }
-            if (saved.store.build >= _buildCounter.get()) {
+            if (saved.store != null && saved.store.build >= _buildCounter.get()) {
                 _buildCounter.set(saved.store.build);
             }
-            if (saved.keys < 0 || saved.keys > Integer.MAX_VALUE) {
-                LOG.warn("Ignoring large segment {} generation {} because persisted key count {} is invalid",
-                        entry.getKey(), saved.store.build, saved.keys);
-                continue;
-            }
-            if (saved.cn >= 0 && saved.keys > 0) {
-                Path file = generationDirectory(entry.getKey(), saved.cn, saved.store.build).resolve("keys.sqlite");
-                if (Files.exists(file)) {
-                    _segments.put(entry.getKey(), new AtomicReference<>(new Generation(State.VALID, saved.cn, file,
-                            (int) saved.keys, saved.store.build, saved.store.engineVersion)));
-                }
-            } else if (saved.cn >= 0) {
+            String classification = "CORRUPT";
+            String detail = "invalid_state";
+            if (saved.store != null && saved.store.build >= 0 && saved.cn >= 0 && saved.keys == 0) {
                 _segments.put(entry.getKey(), new AtomicReference<>(Generation.empty(saved.cn)));
+                classification = "EMPTY";
+                detail = "none";
+            } else if (saved.store != null && saved.store.build >= 0 && saved.cn >= 0
+                    && saved.keys > 0 && saved.keys <= Integer.MAX_VALUE) {
+                Path directory = generationDirectory(entry.getKey(), saved.cn, saved.store.build);
+                Path file = directory.resolve("keys.sqlite");
+                try {
+                    String error = validateArtifact(file, (int) saved.keys, false);
+                    if (error == null) {
+                        _segments.put(entry.getKey(), new AtomicReference<>(new Generation(State.VALID, saved.cn, file,
+                                (int) saved.keys, saved.store.build, saved.store.engineVersion)));
+                        classification = "VALID";
+                        detail = "none";
+                    } else {
+                        detail = error;
+                    }
+                } catch (IOException | SQLException | RuntimeException e) {
+                    detail = e.getClass().getSimpleName();
+                }
             }
+            if ("CORRUPT".equals(classification)) {
+                removedCorrupt = true;
+                if (saved.store != null && saved.store.build >= 0 && saved.cn >= 0) {
+                    deleteRecursively(generationDirectory(entry.getKey(), saved.cn, saved.store.build));
+                }
+            }
+            LOG.info("Large segment startup inventory: name={}, state={}, cn={}, build={}, keys={}, detail={}",
+                    entry.getKey(), classification, saved.cn, saved.store == null ? -1 : saved.store.build,
+                    saved.keys, detail);
         }
         sweepOrphanGenerations();
+        if (removedCorrupt) {
+            persistState();
+        }
     }
 
     private void sweepOrphanGenerations() throws IOException {
@@ -596,21 +744,23 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         if (!Files.isDirectory(segmentsRoot)) {
             return;
         }
-        Set<Path> active = new HashSet<>();
+        Set<Path> activeGenerations = new HashSet<>();
+        Set<Path> activeSegments = new HashSet<>();
         for (AtomicReference<Generation> slot : _segments.values()) {
             Generation generation = slot.get();
             if (generation != null && generation._path != null) {
-                active.add(generation._path.getParent());
+                activeGenerations.add(generation._path.getParent());
+                activeSegments.add(generation._path.getParent().getParent());
             }
         }
         try (java.util.stream.Stream<Path> segmentDirectories = Files.list(segmentsRoot)) {
             for (Path segmentDirectory : (Iterable<Path>) segmentDirectories::iterator) {
-                if (!Files.isDirectory(segmentDirectory)) {
+                if (!activeSegments.contains(segmentDirectory)) {
+                    deleteRecursively(segmentDirectory);
                     continue;
                 }
                 try (java.util.stream.Stream<Path> generations = Files.list(segmentDirectory)) {
-                    generations.filter(Files::isDirectory)
-                            .filter(path -> !active.contains(path))
+                    generations.filter(path -> !activeGenerations.contains(path))
                             .forEach(this::deleteRecursively);
                 }
             }
@@ -654,6 +804,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 forceDirectory(finalDirectory.getParent().getParent());
                 Generation next = new Generation(State.VALID, targetCn, finalDirectory.resolve("keys.sqlite"),
                         keys, build, ENGINE_VERSION);
+                next._verifiedAt = _verification == LargeSegmentsConfig.Verification.FULL ? _clock.millis() : 0;
                 if (!persistState(start._name, next)) {
                     deleteRecursively(finalDirectory);
                     return new Error("state_error", null);
@@ -804,6 +955,10 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     }
 
     private String validateArtifact(Path file, int expectedKeys) throws IOException, SQLException {
+        return validateArtifact(file, expectedKeys, _verification == LargeSegmentsConfig.Verification.FULL);
+    }
+
+    private String validateArtifact(Path file, int expectedKeys, boolean fullCheck) throws IOException, SQLException {
         byte[] header = new byte[100];
         try (InputStream input = Files.newInputStream(file)) {
             try {
@@ -832,7 +987,8 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             if ("wal".equalsIgnoreCase(statement.executeQuery("PRAGMA journal_mode").getString(1))) {
                 return "sqlite_journal_mode";
             }
-            if (requiresFullCheck()) {
+            if (fullCheck) {
+                _writeHooks.beforeFullCheck(file);
                 String quickCheck = statement.executeQuery("PRAGMA quick_check").getString(1);
                 if (!"ok".equalsIgnoreCase(quickCheck)) {
                     return "sqlite_quick_check";
@@ -843,11 +999,6 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             }
             return null;
         }
-    }
-
-    private boolean requiresFullCheck() {
-        return _verification == LargeSegmentsConfig.Verification.FULL
-                || (_completedBuilds.get() + 1) % _fullCheckInterval == 0;
     }
 
     private Path nextGenerationDirectory(String name, long targetCn) throws IOException {
@@ -975,8 +1126,21 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
 
     @Override
     public void close() {
+        Thread verificationThread;
         synchronized (_writerLock) {
             _closed = true;
+            verificationThread = _verificationThread;
+            _writerLock.notifyAll();
+        }
+        if (verificationThread != null) {
+            verificationThread.interrupt();
+            try {
+                verificationThread.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        synchronized (_writerLock) {
             for (AtomicReference<Generation> slot : _segments.values()) {
                 Generation generation = slot.get();
                 if (generation != null) {
@@ -1198,6 +1362,8 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
 
         void afterPublish(Path finalDirectory) throws RuntimeException;
 
+        default void beforeFullCheck(Path file) throws IOException { }
+
         default void beforeDelete(Path directory) throws IOException { }
     }
 
@@ -1232,6 +1398,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         private final int _keyCount;
         private final long _build;
         private final String _engineVersion;
+        private volatile long _verifiedAt;
         private final Object _lock = new Object();
         private ReadPool _pool;
         private int _readers;

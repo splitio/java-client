@@ -23,6 +23,7 @@ import org.junit.rules.TemporaryFolder;
 import org.mockito.Mockito;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -260,6 +261,91 @@ public class SqliteSynchronizerTest {
         Mockito.verify(storage, Mockito.timeout(5000)).applySnapshot(Mockito.eq(token), Mockito.eq("segment"),
                 Mockito.eq(0L), Mockito.eq(1L), Mockito.eq(1L), Mockito.any());
         Assert.assertEquals(2, _server.getRequestCount());
+    }
+
+    /** Verifies a quick-valid persisted generation supplies since to the first RFD after restart. */
+    @Test
+    public void restartUsesPersistedChangeNumberForFirstRfd() throws Exception {
+        newFixture(true);
+        LargeSegmentProducerStorage.CommitToken token = _storage.commitToken("segment");
+        Assert.assertTrue(_storage.applySnapshot(token, "segment", -1, 7, 1,
+                new java.io.ByteArrayInputStream("a\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                instanceof LargeSegmentProducerStorage.Committed);
+        _synchronizer.shutdown();
+        _storage.close();
+        TokenSource tokens = Mockito.mock(TokenSource.class);
+        Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null, "env-one"));
+        _storage = new SqliteLargeSegmentStorage(() -> _root, tokens, CLOCK,
+                LargeSegmentsConfig.Verification.QUICK, 10, true);
+        LargeSegmentHttpClient http = new LargeSegmentHttpClient(HttpClients.custom()
+                .disableAutomaticRetries().disableContentCompression().disableRedirectHandling().build(), tokens);
+        _synchronizer = new LargeSegmentSynchronizer(_storage,
+                new LargeSegmentRfdClient(_server.url("/").uri(), http), new LargeSegmentContentClient(http), http,
+                1, 2, 10000, Executors.defaultThreadFactory());
+        _server.enqueue(new MockResponse().setResponseCode(304));
+
+        _synchronizer.onDefinitionsChanged(Collections.singleton("segment"));
+
+        RecordedRequest request = _server.takeRequest(5, TimeUnit.SECONDS);
+        Assert.assertNotNull(request);
+        Assert.assertEquals("7", request.getRequestUrl().queryParameter("since"));
+    }
+
+    /** Verifies a failed freshness check skips the delta and retries with a full snapshot. */
+    @Test
+    public void staleStorageSkipsDeltaAndForcesFullSnapshot() throws Exception {
+        _server = new MockWebServer();
+        _server.start();
+        TokenSource tokens = Mockito.mock(TokenSource.class);
+        Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null, "env-one"));
+        LargeSegmentHttpClient http = new LargeSegmentHttpClient(HttpClients.custom()
+                .disableAutomaticRetries().disableContentCompression().disableRedirectHandling().build(), tokens);
+        LargeSegmentProducerStorage storage = Mockito.mock(LargeSegmentProducerStorage.class,
+                Mockito.withSettings().extraInterfaces(SqliteArtifactStorage.class));
+        SqliteArtifactStorage sqlite = (SqliteArtifactStorage) storage;
+        LargeSegmentProducerStorage.CommitToken token = Mockito.mock(LargeSegmentProducerStorage.CommitToken.class);
+        long[] changeNumber = {1};
+        Mockito.when(storage.commitToken("segment")).thenReturn(token);
+        Mockito.when(storage.changeNumber("segment")).thenAnswer(invocation -> changeNumber[0]);
+        Mockito.when(storage.canAdmit(token, "segment", 1)).thenReturn(true);
+        Mockito.when(sqlite.hasDiskSpace(Mockito.eq("segment"), Mockito.any())).thenReturn(true);
+        Mockito.when(sqlite.ensureFresh("segment")).thenAnswer(invocation -> {
+            changeNumber[0] = -1;
+            return false;
+        });
+        Mockito.when(storage.applySnapshot(Mockito.eq(token), Mockito.eq("segment"), Mockito.eq(-1L), Mockito.eq(2L),
+                Mockito.eq(1L), Mockito.any())).thenAnswer(invocation -> {
+                    try (InputStream input = (InputStream) invocation.getArguments()[5]) {
+                        changeNumber[0] = 2;
+                    }
+                    return new LargeSegmentProducerStorage.Committed(2, 1);
+                });
+        _synchronizer = new LargeSegmentSynchronizer(storage,
+                new LargeSegmentRfdClient(_server.url("/").uri(), http), new LargeSegmentContentClient(http), http,
+                1, 2, 1, Executors.defaultThreadFactory());
+        String definition = deltaDefinition();
+        _server.enqueue(new MockResponse().setBody(definition));
+        _server.enqueue(new MockResponse().setBody(definition));
+        _server.enqueue(new MockResponse().setBody("b\n"));
+
+        _synchronizer.onDefinitionsChanged(Collections.singleton("segment"));
+
+        Mockito.verify(storage, Mockito.timeout(5000)).applySnapshot(Mockito.eq(token), Mockito.eq("segment"),
+                Mockito.eq(-1L), Mockito.eq(2L), Mockito.eq(1L), Mockito.any());
+        RecordedRequest first = _server.takeRequest(5, TimeUnit.SECONDS);
+        RecordedRequest second = _server.takeRequest(5, TimeUnit.SECONDS);
+        RecordedRequest snapshot = _server.takeRequest(5, TimeUnit.SECONDS);
+        Assert.assertEquals("1", first.getRequestUrl().queryParameter("since"));
+        Assert.assertNull(second.getRequestUrl().queryParameter("since"));
+        Assert.assertEquals("/text-snapshot", snapshot.getRequestUrl().encodedPath());
+        Assert.assertEquals(3, _server.getRequestCount());
+    }
+
+    private String deltaDefinition() {
+        return "{\"v\":2,\"t\":\"LS_NEW_DEFINITION\",\"cn\":2,"
+                + "\"sn\":{\"u\":\"" + _server.url("/text-snapshot") + "\",\"f\":0,\"c\":0,\"k\":1},"
+                + "\"dl\":[{\"u\":\"" + _server.url("/delta") + "\",\"f\":0,\"c\":0,\"k\":1,"
+                + "\"sc\":1,\"tc\":2}]}";
     }
 
     private void newFixture(boolean preferArtifact) throws Exception {

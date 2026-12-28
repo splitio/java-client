@@ -16,8 +16,8 @@ public class LargeSegmentsConfigTest {
         Assert.assertEquals(5_000_000L, config.memoryMaxKeys());
         Assert.assertEquals(2, config.maxConcurrentSyncs());
         Assert.assertEquals(5, config.maxConcurrentFetches());
-        Assert.assertEquals(LargeSegmentsConfig.Verification.QUICK, config.verification());
-        Assert.assertEquals(10, config.fullCheckInterval());
+        Assert.assertEquals(LargeSegmentsConfig.Verification.FULL, config.verification());
+        Assert.assertEquals(3_600_000, config.fullCheckInterval());
         Assert.assertTrue(config.preferSqliteArtifact());
         Assert.assertEquals(LargeSegmentsConfig.DEFAULT_MIN_FREE_DISK_BYTES, config.minFreeDiskBytes());
     }

@@ -23,9 +23,9 @@ public final class LargeSegmentsConfig {
     /** Default maximum number of concurrent content fetches. */
     public static final int DEFAULT_MAX_CONCURRENT_FETCHES = 5;
     /** Default SQLite verification mode. */
-    public static final Verification DEFAULT_VERIFICATION = Verification.QUICK;
-    /** Default number of SQLite builds between full integrity checks. */
-    public static final int DEFAULT_FULL_CHECK_INTERVAL = 10;
+    public static final Verification DEFAULT_VERIFICATION = Verification.FULL;
+    /** Default interval in milliseconds between full integrity checks (one hour). */
+    public static final int DEFAULT_FULL_CHECK_INTERVAL = 3_600_000;
     /** Default minimum free disk space reserved after a download and build (64 MiB). */
     public static final long DEFAULT_MIN_FREE_DISK_BYTES = 64L * 1024 * 1024;
     /** Default preference for SQLite snapshot artifacts. */
@@ -98,7 +98,7 @@ public final class LargeSegmentsConfig {
         return _verification;
     }
 
-    /** Returns the number of SQLite builds between full integrity checks. */
+    /** Returns the interval in milliseconds between full integrity checks. */
     public int fullCheckInterval() {
         return _fullCheckInterval;
     }
@@ -188,13 +188,13 @@ public final class LargeSegmentsConfig {
             return this;
         }
 
-        /** Sets SQLite verification. Default is {@link Verification#QUICK}. */
+        /** Sets SQLite verification. Default is {@link Verification#FULL}. */
         public Builder verification(Verification verification) {
             _verification = verification;
             return this;
         }
 
-        /** Sets the builds between full checks. Non-positive values use the default with a warning. */
+        /** Sets milliseconds between full checks. Non-positive values use the default with a warning. */
         public Builder fullCheckInterval(int fullCheckInterval) {
             _fullCheckInterval = fullCheckInterval;
             return this;

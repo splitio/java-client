@@ -37,6 +37,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Tests the SQLite large-segment engine. */
 public class SqliteLargeSegmentStorageTest {
@@ -492,17 +494,146 @@ public class SqliteLargeSegmentStorageTest {
         assertInvalid(result, "sqlite_schema");
     }
 
+    /** Verifies startup quick-classifies persisted generations and removes unexpected artifacts only. */
+    @Test
+    public void startupClassificationAndGarbageCollection() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("segment", -1, 7, "a");
+        Assert.assertTrue(_storage.setEmpty("empty", -1, 3) instanceof LargeSegmentProducerStorage.Committed);
+        Path generation = onlyDatabase().getParent();
+        Path orphanGeneration = generation.getParent().resolve("999-999");
+        Files.createDirectories(orphanGeneration);
+        Files.write(orphanGeneration.resolve("keys.sqlite"), new byte[] {1});
+        Path unexpectedFile = generation.getParent().resolve("unexpected");
+        Files.write(unexpectedFile, new byte[] {1});
+        Path orphanSegment = _root.path().resolve("segments").resolve("orphan");
+        Files.createDirectories(orphanSegment);
+        Files.write(orphanSegment.resolve("keys.sqlite"), new byte[] {1});
+        Files.createDirectories(_root.path().resolve("tmp").resolve("abandoned"));
+        reopenStorage(LargeSegmentsConfig.Verification.QUICK, 10, CLOCK, SqliteLargeSegmentStorage.WriteHooks.NONE);
+
+        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+        Assert.assertEquals(7, _storage.changeNumber("segment"));
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.EMPTY, _storage.contains("empty", "a").state());
+        Assert.assertFalse(Files.exists(orphanGeneration));
+        Assert.assertFalse(Files.exists(unexpectedFile));
+        Assert.assertFalse(Files.exists(orphanSegment));
+        Assert.assertFalse(Files.exists(_root.path().resolve("tmp")));
+        Assert.assertTrue(Files.exists(_root.path().resolve("LOCK")));
+        Assert.assertTrue(Files.exists(_root.path().resolve("layout.json")));
+        Assert.assertEquals(2, _root.readState(CLOCK).segments.size());
+    }
+
+    /** Verifies a corrupt persisted database is removed and replaced by a fresh valid generation. */
+    @Test
+    public void corruptStartupGenerationIsDeletedAndRebuilt() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("segment", -1, 7, "a");
+        Path generation = onlyDatabase().getParent();
+        _storage.close();
+        Files.write(generation.resolve("keys.sqlite"), new byte[] {1, 2, 3});
+        reopenStorage(LargeSegmentsConfig.Verification.QUICK, 10, CLOCK, SqliteLargeSegmentStorage.WriteHooks.NONE);
+
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                _storage.contains("segment", "a").state());
+        Assert.assertFalse(Files.exists(generation));
+        Assert.assertTrue(_root.readState(CLOCK).segments.isEmpty());
+        commitSnapshot("segment", -1, 8, "b");
+        Assert.assertTrue(_storage.contains("segment", "b").isMember());
+    }
+
+    /** Verifies stale full checks are single-flight and cached by the verification timestamp. */
+    @Test
+    public void ensureFreshIsSingleFlightAndCached() throws Exception {
+        MutableClock clock = new MutableClock();
+        AtomicInteger checks = new AtomicInteger();
+        AtomicBoolean block = new AtomicBoolean();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        newStorage(LargeSegmentsConfig.Verification.FULL, 60_000, true, clock,
+                verificationHooks(checks, block, entered, release));
+        commitSnapshot("segment", -1, 1, "a");
+        Assert.assertEquals(1, checks.get());
+        clock.advance(3_600_000);
+        block.set(true);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<Boolean> first = executor.submit(() -> _storage.ensureFresh("segment"));
+            Future<Boolean> second = executor.submit(() -> _storage.ensureFresh("segment"));
+            Assert.assertTrue(entered.await(5, TimeUnit.SECONDS));
+            Assert.assertEquals(2, checks.get());
+            release.countDown();
+            Assert.assertTrue(first.get(5, TimeUnit.SECONDS));
+            Assert.assertTrue(second.get(5, TimeUnit.SECONDS));
+            Assert.assertTrue(_storage.ensureFresh("segment"));
+            Assert.assertEquals(2, checks.get());
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    /** Verifies a failed freshness check drops the corrupt generation and permits a valid rebuild. */
+    @Test
+    public void failedFreshnessCheckDropsCorruptGeneration() throws Exception {
+        MutableClock clock = new MutableClock();
+        newStorage(LargeSegmentsConfig.Verification.FULL, 60_000, true, clock,
+                SqliteLargeSegmentStorage.WriteHooks.NONE);
+        commitSnapshot("segment", -1, 1, "a");
+        Path generation = onlyDatabase().getParent();
+        execute(onlyDatabase(), "DROP TABLE keys");
+        clock.advance(3_600_000);
+
+        Assert.assertFalse(_storage.ensureFresh("segment"));
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.CORRUPT,
+                _storage.contains("segment", "a").state());
+        Assert.assertFalse(Files.exists(generation));
+        Assert.assertTrue(_root.readState(clock).segments.isEmpty());
+        commitSnapshot("segment", -1, 2, "b");
+        Assert.assertTrue(_storage.contains("segment", "b").isMember());
+    }
+
+    /** Verifies the background verifier checks a stale segment and quick mode disables it. */
+    @Test
+    public void backgroundVerificationHonorsModeAndInterval() throws Exception {
+        MutableClock clock = new MutableClock();
+        AtomicInteger checks = new AtomicInteger();
+        newStorage(LargeSegmentsConfig.Verification.FULL, 60_000, true, clock,
+                verificationHooks(checks, new AtomicBoolean(), new CountDownLatch(0), new CountDownLatch(0)));
+        commitSnapshot("segment", -1, 1, "a");
+        clock.advance(3_600_000);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (checks.get() < 2 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        Assert.assertEquals(2, checks.get());
+        _storage.close();
+        _root.close();
+
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 60_000, true, clock,
+                verificationHooks(checks, new AtomicBoolean(), new CountDownLatch(0), new CountDownLatch(0)));
+        commitSnapshot("quick", -1, 1, "a");
+        clock.advance(3_600_000);
+        Assert.assertFalse(_storage.verifyNextSegment());
+        Assert.assertEquals(2, checks.get());
+    }
+
     /** Verifies JDBC initialization failures close resources and mark only the failed generation corrupt. */
     @Test
     public void lookupInitializationFailureIsContained() throws Exception {
         newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
         commitSnapshot("segment", -1, 1, "a");
+        Path generation = onlyDatabase().getParent();
         execute(onlyDatabase(), "DROP TABLE keys");
 
         LargeSegmentConsumerStorage.LookupResult result = _storage.contains("segment", "a");
 
         Assert.assertEquals(LargeSegmentConsumerStorage.State.CORRUPT, result.state());
         Assert.assertEquals(1, result.changeNumber());
+        Assert.assertFalse(Files.exists(generation));
+        Assert.assertTrue(_root.readState(CLOCK).segments.isEmpty());
+        commitSnapshot("segment", -1, 2, "b");
+        Assert.assertTrue(_storage.contains("segment", "b").isMember());
     }
 
     /** Verifies a post-publish retirement failure cannot delete the committed generation. */
@@ -928,11 +1059,83 @@ public class SqliteLargeSegmentStorageTest {
         return Files.size(onlyDatabase());
     }
 
-    private void newStorage(LargeSegmentsConfig.Verification verification, int fullCheckInterval, boolean preferArtifact) throws Exception {
+    private void newStorage(LargeSegmentsConfig.Verification verification, int fullCheckInterval,
+                            boolean preferArtifact) throws Exception {
+        newStorage(verification, fullCheckInterval, preferArtifact, CLOCK, SqliteLargeSegmentStorage.WriteHooks.NONE);
+    }
+
+    private void newStorage(LargeSegmentsConfig.Verification verification, int fullCheckInterval, boolean preferArtifact,
+                            Clock clock, SqliteLargeSegmentStorage.WriteHooks hooks) throws Exception {
         _root = LocalLargeSegmentStorageRoot.open(folder.getRoot().toPath().resolve("storage"), "ext4");
         TokenSource tokens = Mockito.mock(TokenSource.class);
         Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null, "env-one"));
-        _storage = new SqliteLargeSegmentStorage(() -> _root, tokens, CLOCK, verification, fullCheckInterval, preferArtifact);
+        _storage = new SqliteLargeSegmentStorage(() -> _root, tokens, clock, verification, fullCheckInterval,
+                preferArtifact, LargeSegmentsConfig.DEFAULT_MIN_FREE_DISK_BYTES, hooks);
+    }
+
+    private void reopenStorage(LargeSegmentsConfig.Verification verification, int fullCheckInterval, Clock clock,
+                               SqliteLargeSegmentStorage.WriteHooks writeHooks) throws Exception {
+        _storage.close();
+        TokenSource tokens = Mockito.mock(TokenSource.class);
+        Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null, "env-one"));
+        _storage = new SqliteLargeSegmentStorage(() -> _root, tokens, clock, verification, fullCheckInterval,
+                true, LargeSegmentsConfig.DEFAULT_MIN_FREE_DISK_BYTES, writeHooks);
+    }
+
+    private static SqliteLargeSegmentStorage.WriteHooks verificationHooks(
+            AtomicInteger checks, AtomicBoolean block, CountDownLatch entered, CountDownLatch release) {
+        return new SqliteLargeSegmentStorage.WriteHooks() {
+            @Override
+            public void beforeFsync(Path temporaryDirectory) { }
+
+            @Override
+            public void beforeRename(Path temporaryDirectory, Path finalDirectory) { }
+
+            @Override
+            public void afterRename(Path finalDirectory) { }
+
+            @Override
+            public void afterPublish(Path finalDirectory) { }
+
+            @Override
+            public void beforeFullCheck(Path file) throws IOException {
+                checks.incrementAndGet();
+                if (block.get()) {
+                    entered.countDown();
+                    try {
+                        if (!release.await(5, TimeUnit.SECONDS)) {
+                            throw new IOException("verification release timed out");
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(e);
+                    }
+                }
+            }
+        };
+    }
+
+    private static final class MutableClock extends Clock {
+        private Instant _instant = Instant.parse("2026-12-23T00:00:00Z");
+
+        @Override
+        public java.time.ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(java.time.ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return _instant;
+        }
+
+        private void advance(long millis) {
+            _instant = _instant.plusMillis(millis);
+        }
     }
 
     private void commitSnapshot(String name, long expectedStartCn, long targetCn, String... keys) {
