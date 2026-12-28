@@ -196,7 +196,7 @@ public class InMemoryTelemetryStorage implements TelemetryStorage{
         latencies.setEvents(_httpLatencies.get(HTTPLatenciesEnum.EVENTS).fetchAndClearAll());
         latencies.setTelemetry(_httpLatencies.get(HTTPLatenciesEnum.TELEMETRY).fetchAndClearAll());
         latencies.setToken(_httpLatencies.get(HTTPLatenciesEnum.TOKEN).fetchAndClearAll());
-        latencies.setLargeSegments(_largeSegmentHttpLatencies.fetchAndClearAll());
+        latencies.setLargeSegments(_largeSegmentHttpLatencies.drain());
 
         return latencies;
     }
@@ -330,7 +330,7 @@ public class InMemoryTelemetryStorage implements TelemetryStorage{
 
     @Override
     public void recordLargeSegmentSuccessfulSync(long time) {
-        _largeSegmentLastSync.set(time);
+        _largeSegmentLastSync.accumulateAndGet(time, Math::max);
     }
 
     @Override
@@ -339,8 +339,8 @@ public class InMemoryTelemetryStorage implements TelemetryStorage{
     }
 
     @Override
-    public void recordLargeSegmentSyncLatency(long latency) {
-        _largeSegmentHttpLatencies.increment(BucketCalculator.getBucketForLatency(latency));
+    public void recordLargeSegmentSyncLatency(long latencyMicros) {
+        _largeSegmentHttpLatencies.increment(BucketCalculator.getBucketForLatency(latencyMicros));
     }
 
     @Override

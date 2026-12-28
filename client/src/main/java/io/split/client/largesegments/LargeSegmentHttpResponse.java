@@ -40,19 +40,6 @@ public final class LargeSegmentHttpResponse implements Closeable {
         return entity == null ? new ByteArrayInputStream(new byte[0]) : entity.getContent();
     }
 
-    void markSuccessful() {
-        synchronized (_completionLock) {
-            if (_completed) {
-                return;
-            }
-            _completed = true;
-            if (_telemetry != null) {
-                LargeSegmentTelemetry.success(_telemetry);
-                LargeSegmentTelemetry.latency(_telemetry, System.currentTimeMillis() - _start);
-            }
-        }
-    }
-
     @Override
     public void close() throws IOException {
         try {

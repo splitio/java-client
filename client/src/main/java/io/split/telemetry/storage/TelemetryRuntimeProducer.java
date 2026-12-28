@@ -25,8 +25,8 @@ public interface TelemetryRuntimeProducer {
     default void recordLargeSegmentSyncError(int status) {
     }
 
-    /** Records a large-segment HTTP latency. */
-    default void recordLargeSegmentSyncLatency(long latency) {
+    /** Records a large-segment HTTP latency in microseconds. */
+    default void recordLargeSegmentSyncLatency(long latencyMicros) {
     }
 
     /** Records an applied large-segment push notification. */

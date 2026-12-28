@@ -77,7 +77,6 @@ public final class LargeSegmentRfdClient {
                 }
                 String validationError = definition.validate();
                 if (validationError == null) {
-                    response.markSuccessful();
                     return new RfdResult.Success(definition);
                 }
                 return new RfdResult.InvalidDefinition(validationError, null);

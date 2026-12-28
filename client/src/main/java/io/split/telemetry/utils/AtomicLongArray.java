@@ -31,6 +31,15 @@ public class AtomicLongArray {
         array[index].getAndIncrement();
     }
 
+    /** Atomically returns and resets every bucket, preserving concurrent increments for a later drain. */
+    public List<Long> drain() {
+        List<Long> values = new ArrayList<>();
+        for (AtomicLong cell : array) {
+            values.add(cell.getAndSet(0));
+        }
+        return values;
+    }
+
     public List<Long> fetchAndClearAll() {
         List<Long> listValues = new ArrayList<>();
         for (AtomicLong a: array) {

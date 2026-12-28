@@ -77,7 +77,6 @@ public class LargeSegmentHttpClientTest {
 
             try (LargeSegmentHttpResponse response = client.get(server.url("/ok").uri())) {
                 Assert.assertEquals(200, response.statusCode());
-                response.markSuccessful();
             }
             try {
                 client.get(server.url("/error").uri());
@@ -95,7 +94,7 @@ public class LargeSegmentHttpClientTest {
                 Assert.assertEquals(200, response.statusCode());
             }
 
-            Mockito.verify(telemetry).recordLargeSegmentSuccessfulSync(Mockito.anyLong());
+            Mockito.verify(telemetry, Mockito.never()).recordLargeSegmentSuccessfulSync(Mockito.anyLong());
             Mockito.verify(telemetry).recordLargeSegmentSyncError(500);
             Mockito.verify(telemetry, Mockito.times(4)).recordLargeSegmentSyncLatency(Mockito.anyLong());
             server.shutdown();
@@ -127,10 +126,43 @@ public class LargeSegmentHttpClientTest {
         try {
             client.get(URI.create("http://localhost/segment"));
             Assert.fail("expected missing-client failure");
-        } catch (IOException expected) {
-            Assert.assertEquals("Large-segment HTTP client is not configured", expected.getMessage());
+        } catch (AuthError expected) {
+            Assert.assertEquals("http_client_missing", expected.reason());
+            Assert.assertFalse(expected.retryable());
         }
         client.close();
+    }
+
+    /** Verifies close failures record latency once without advancing last sync. */
+    @Test
+    public void closeFailureRecordsOnlyLatency() throws Exception {
+        CloseableHttpResponse apacheResponse = CloseableHttpResponse.create(new BasicClassicHttpResponse(200),
+                (ignored, mode) -> {
+                    throw new IOException("close");
+                });
+        TelemetryRuntimeProducer telemetry = Mockito.mock(TelemetryRuntimeProducer.class);
+        LargeSegmentHttpResponse response = new LargeSegmentHttpResponse(apacheResponse, telemetry,
+                System.currentTimeMillis());
+
+        try {
+            response.close();
+            Assert.fail("expected close failure");
+        } catch (IOException expected) {
+            Assert.assertEquals("close", expected.getMessage());
+        }
+
+        Mockito.verify(telemetry).recordLargeSegmentSyncLatency(Mockito.anyLong());
+        Mockito.verify(telemetry, Mockito.never()).recordLargeSegmentSuccessfulSync(Mockito.anyLong());
+    }
+
+    /** Verifies millisecond response timings are converted to the producer's microsecond contract. */
+    @Test
+    public void latencyUsesMicroseconds() {
+        TelemetryRuntimeProducer telemetry = Mockito.mock(TelemetryRuntimeProducer.class);
+
+        LargeSegmentTelemetry.latency(telemetry, 1500);
+
+        Mockito.verify(telemetry).recordLargeSegmentSyncLatency(1_500_000);
     }
 
     @Test

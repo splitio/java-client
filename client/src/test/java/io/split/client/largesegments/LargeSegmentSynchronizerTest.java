@@ -1471,6 +1471,57 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Verifies last sync is recorded after a successful storage commit. */
+    @Test
+    public void committedSynchronizationRecordsLastSync() throws Exception {
+        Fixture fixture = new Fixture(10_000);
+        try {
+            TelemetryRuntimeProducer telemetry = Mockito.mock(TelemetryRuntimeProducer.class);
+            LargeSegmentSynchronizer synchronizer = new LargeSegmentSynchronizer(telemetry, fixture.storage,
+                    new LargeSegmentRfdClient(fixture.server.url("/").uri(), fixture.httpClient),
+                    new LargeSegmentContentClient(fixture.httpClient), fixture.httpClient,
+                    1, 2, 10_000, Executors.defaultThreadFactory());
+            fixture.server.enqueue(new MockResponse().setBody("{\"v\":2,\"t\":\"LS_EMPTY\",\"cn\":8}"));
+            try {
+                synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+                Mockito.verify(telemetry, Mockito.timeout(1000)).recordLargeSegmentSuccessfulSync(Mockito.anyLong());
+            } finally {
+                synchronizer.shutdown();
+            }
+        } finally {
+            fixture.close();
+        }
+    }
+
+    /** Verifies storage failures do not advance last sync. */
+    @Test
+    public void storageFailureDoesNotRecordLastSync() throws Exception {
+        InMemoryLargeSegmentStorage storage = Mockito.spy(new InMemoryLargeSegmentStorage(10));
+        Mockito.doReturn(new LargeSegmentProducerStorage.Error("storage", null)).when(storage)
+                .setEmpty(Mockito.any(LargeSegmentProducerStorage.CommitToken.class),
+                        Mockito.eq("seg"), Mockito.anyLong(), Mockito.anyLong());
+        Fixture fixture = new Fixture(10_000, storage);
+        try {
+            TelemetryRuntimeProducer telemetry = Mockito.mock(TelemetryRuntimeProducer.class);
+            LargeSegmentSynchronizer synchronizer = new LargeSegmentSynchronizer(telemetry, storage,
+                    new LargeSegmentRfdClient(fixture.server.url("/").uri(), fixture.httpClient),
+                    new LargeSegmentContentClient(fixture.httpClient), fixture.httpClient,
+                    1, 2, 10_000, Executors.defaultThreadFactory());
+            fixture.server.enqueue(new MockResponse().setBody("{\"v\":2,\"t\":\"LS_EMPTY\",\"cn\":8}"));
+            try {
+                synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+                Mockito.verify(storage, Mockito.timeout(1000)).setEmpty(
+                        Mockito.any(LargeSegmentProducerStorage.CommitToken.class), Mockito.eq("seg"),
+                        Mockito.anyLong(), Mockito.anyLong());
+                Mockito.verify(telemetry, Mockito.never()).recordLargeSegmentSuccessfulSync(Mockito.anyLong());
+            } finally {
+                synchronizer.shutdown();
+            }
+        } finally {
+            fixture.close();
+        }
+    }
+
     /** Verifies the default temp-file capability delegates to the legacy download method. */
     @Test
     public void defaultDownloaderKeepsLegacyDownloadPath() {

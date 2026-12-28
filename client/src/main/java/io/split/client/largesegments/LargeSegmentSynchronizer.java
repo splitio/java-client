@@ -831,6 +831,7 @@ public final class LargeSegmentSynchronizer {
 
     private Outcome fromApplyResult(Slot slot, LargeSegmentProducerStorage.ApplyResult result) {
         if (result instanceof LargeSegmentProducerStorage.Committed) {
+            LargeSegmentTelemetry.success(_telemetry);
             return Outcome.success();
         }
         if (result instanceof LargeSegmentProducerStorage.CapacityExceeded) {

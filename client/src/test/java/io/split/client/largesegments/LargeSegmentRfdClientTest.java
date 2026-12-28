@@ -44,9 +44,9 @@ public class LargeSegmentRfdClientTest {
         }
     }
 
-    /** Verifies telemetry completes only after validation and excludes normal 304 responses from errors. */
+    /** Verifies RFD telemetry records response latency without treating validation as a storage commit. */
     @Test
-    public void telemetryWaitsForValidatedDefinitionAndSkips304Errors() throws Exception {
+    public void rfdTelemetryRecordsLatencyWithoutLastSync() throws Exception {
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
             server.start();
             server.enqueue(new MockResponse().setResponseCode(200).setBody(EMPTY_DEFINITION));
@@ -62,7 +62,7 @@ public class LargeSegmentRfdClientTest {
             Assert.assertTrue(client.fetch("segment") instanceof RfdResult.InvalidDefinition);
             Assert.assertTrue(client.fetch("segment", 42L) instanceof RfdResult.NotModified);
 
-            Mockito.verify(telemetry).recordLargeSegmentSuccessfulSync(Mockito.anyLong());
+            Mockito.verify(telemetry, Mockito.never()).recordLargeSegmentSuccessfulSync(Mockito.anyLong());
             Mockito.verify(telemetry, Mockito.times(3)).recordLargeSegmentSyncLatency(Mockito.anyLong());
             Mockito.verify(telemetry, Mockito.never()).recordLargeSegmentSyncError(Mockito.anyInt());
             server.shutdown();
