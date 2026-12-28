@@ -214,18 +214,22 @@ public class Stats {
         this._tags = tags;
     }
 
+    /** Returns the aggregate number of stored large segments. */
     public long getLargeSegmentCount() {
         return _largeSegmentCount;
     }
 
+    /** Sets the aggregate number of stored large segments. */
     public void setLargeSegmentCount(long largeSegmentCount) {
         this._largeSegmentCount = largeSegmentCount;
     }
 
+    /** Returns the aggregate number of stored large-segment keys. */
     public long getLargeSegmentKeyCount() {
         return _largeSegmentKeyCount;
     }
 
+    /** Sets the aggregate number of stored large-segment keys. */
     public void setLargeSegmentKeyCount(long largeSegmentKeyCount) {
         this._largeSegmentKeyCount = largeSegmentKeyCount;
     }

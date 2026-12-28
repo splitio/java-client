@@ -4,7 +4,6 @@ import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import io.split.client.dtos.LargeSegmentDefinitionV2;
 import io.split.engine.common.Backoff;
 import io.split.storages.LargeSegmentProducerStorage;
-import io.split.telemetry.domain.enums.UpdatesFromSSEEnum;
 import io.split.telemetry.storage.TelemetryRuntimeProducer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -81,6 +80,7 @@ public final class LargeSegmentSynchronizer {
                 pollingIntervalMs, threadFactory, LargeSegmentSynchronizer::fullJitter);
     }
 
+    /** Creates a coordinator with large-segment telemetry recording. */
     public LargeSegmentSynchronizer(TelemetryRuntimeProducer telemetry,
                                     LargeSegmentProducerStorage storage,
                                     LargeSegmentRfdClient rfdClient,
@@ -280,7 +280,7 @@ public final class LargeSegmentSynchronizer {
                 slot._pushChangeNumber = changeNumber;
                 long pushToken = ++slot._pushToken;
                 if (_telemetry != null) {
-                    _telemetry.recordUpdatesFromSSE(UpdatesFromSSEEnum.LARGE_SEGMENTS);
+                    _telemetry.recordLargeSegmentUpdateFromSSE();
                 }
                 long delayMs = intervalMs <= 0 ? 0 : Math.floorMod(_jitter.applyAsLong(intervalMs), intervalMs);
                 try {

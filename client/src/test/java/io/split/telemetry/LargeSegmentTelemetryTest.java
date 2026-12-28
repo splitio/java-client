@@ -6,10 +6,6 @@ import io.split.storages.memory.InMemoryLargeSegmentStorage;
 import io.split.telemetry.domain.Config;
 import io.split.telemetry.domain.Rates;
 import io.split.telemetry.domain.Stats;
-import io.split.telemetry.domain.enums.HTTPLatenciesEnum;
-import io.split.telemetry.domain.enums.LastSynchronizationRecordsEnum;
-import io.split.telemetry.domain.enums.ResourceEnum;
-import io.split.telemetry.domain.enums.UpdatesFromSSEEnum;
 import io.split.telemetry.storage.InMemoryTelemetryStorage;
 import org.junit.Assert;
 import org.junit.Test;
@@ -26,10 +22,10 @@ public class LargeSegmentTelemetryTest {
     @Test
     public void usagePayloadContainsAggregatesWithoutSegmentNames() throws Exception {
         InMemoryTelemetryStorage telemetry = new InMemoryTelemetryStorage();
-        telemetry.recordSuccessfulSync(LastSynchronizationRecordsEnum.LARGE_SEGMENTS, 123);
-        telemetry.recordSyncError(ResourceEnum.LARGE_SEGMENT_SYNC, 500);
-        telemetry.recordSyncLatency(HTTPLatenciesEnum.LARGE_SEGMENTS, 1500);
-        telemetry.recordUpdatesFromSSE(UpdatesFromSSEEnum.LARGE_SEGMENTS);
+        telemetry.recordLargeSegmentSuccessfulSync(123);
+        telemetry.recordLargeSegmentSyncError(500);
+        telemetry.recordLargeSegmentSyncLatency(1500);
+        telemetry.recordLargeSegmentUpdateFromSSE();
         InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
         storage.applySnapshot(SEGMENT_NAME, -1, 1, 1,
                 new ByteArrayInputStream((KEY + "\n").getBytes(StandardCharsets.UTF_8)));

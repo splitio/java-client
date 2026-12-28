@@ -4,9 +4,6 @@ import io.split.auth.AuthError;
 import io.split.auth.Grant;
 import io.split.auth.TokenSource;
 import io.split.client.RequestDecorator;
-import io.split.telemetry.domain.enums.HTTPLatenciesEnum;
-import io.split.telemetry.domain.enums.LastSynchronizationRecordsEnum;
-import io.split.telemetry.domain.enums.ResourceEnum;
 import io.split.telemetry.storage.TelemetryRuntimeProducer;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -85,11 +82,9 @@ public class LargeSegmentHttpClientTest {
                 Assert.assertEquals(500, expected.statusCode());
             }
 
-            Mockito.verify(telemetry).recordSuccessfulSync(Mockito.eq(LastSynchronizationRecordsEnum.LARGE_SEGMENTS),
-                    Mockito.anyLong());
-            Mockito.verify(telemetry).recordSyncError(ResourceEnum.LARGE_SEGMENT_SYNC, 500);
-            Mockito.verify(telemetry, Mockito.times(2)).recordSyncLatency(
-                    Mockito.eq(HTTPLatenciesEnum.LARGE_SEGMENTS), Mockito.anyLong());
+            Mockito.verify(telemetry).recordLargeSegmentSuccessfulSync(Mockito.anyLong());
+            Mockito.verify(telemetry).recordLargeSegmentSyncError(500);
+            Mockito.verify(telemetry, Mockito.times(2)).recordLargeSegmentSyncLatency(Mockito.anyLong());
             server.shutdown();
         }
     }

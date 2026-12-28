@@ -47,6 +47,7 @@ public class TelemetryInMemorySubmitter implements TelemetrySynchronizer{
                 telemetryRuntimeProducer, initStartTime);
     }
 
+    /** Creates a telemetry submitter with optional large-segment storage. */
     public TelemetryInMemorySubmitter(SplitHttpClient client, URI telemetryRootEndpoint, TelemetryStorageConsumer telemetryStorageConsumer,
                                       SplitCacheConsumer splitCacheConsumer, SegmentCacheConsumer segmentCacheConsumer,
                                       LargeSegmentConsumerStorage largeSegmentStorage,

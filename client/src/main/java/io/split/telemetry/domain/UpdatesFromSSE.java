@@ -13,10 +13,12 @@ public class UpdatesFromSSE {
     @SerializedName(FIELD_FEATURE_FLAGS)
     private long splits;
 
+    /** Returns the number of large-segment updates received over SSE. */
     public long getLargeSegments() {
         return largeSegments;
     }
 
+    /** Sets the number of large-segment updates received over SSE. */
     public void setLargeSegments(long largeSegments) {
         this.largeSegments = largeSegments;
     }

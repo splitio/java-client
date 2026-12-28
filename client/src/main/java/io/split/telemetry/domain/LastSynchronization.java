@@ -77,10 +77,12 @@ public class LastSynchronization {
         this._telemetry = _telemetry;
     }
 
+    /** Returns the last successful large-segment synchronization time. */
     public long getLargeSegments() {
         return _largeSegments;
     }
 
+    /** Sets the last successful large-segment synchronization time. */
     public void setLargeSegments(long _largeSegments) {
         this._largeSegments = _largeSegments;
     }

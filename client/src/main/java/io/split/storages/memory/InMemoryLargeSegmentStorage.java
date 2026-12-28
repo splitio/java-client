@@ -32,7 +32,7 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
     private final ConcurrentHashMap<String, AtomicReference<Generation>> _segments = new ConcurrentHashMap<>();
     private final Object _writerLock = new Object();
     private final long _maxKeys;
-    private long _totalKeys;
+    private volatile long _totalKeys;
     static final int CAPACITY_LOG_CACHE_SIZE = 1000;
     final ConcurrentHashMap<String, String> _capacityLogDiagnostics = new ConcurrentHashMap<>();
 

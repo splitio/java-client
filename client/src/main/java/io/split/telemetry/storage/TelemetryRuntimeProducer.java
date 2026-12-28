@@ -16,4 +16,20 @@ public interface TelemetryRuntimeProducer {
     void recordStreamingEvents(StreamingEvent streamingEvent);
     void recordSessionLength(long sessionLength);
     void recordUpdatesFromSSE(UpdatesFromSSEEnum updatesFromSSEEnum);
+
+    /** Records a successful large-segment synchronization. */
+    default void recordLargeSegmentSuccessfulSync(long time) {
+    }
+
+    /** Records a large-segment HTTP error status. */
+    default void recordLargeSegmentSyncError(int status) {
+    }
+
+    /** Records a large-segment HTTP latency. */
+    default void recordLargeSegmentSyncLatency(long latency) {
+    }
+
+    /** Records an applied large-segment push notification. */
+    default void recordLargeSegmentUpdateFromSSE() {
+    }
 }

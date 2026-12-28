@@ -4,7 +4,6 @@ import io.split.auth.Grant;
 import io.split.auth.TokenSource;
 import io.split.storages.LargeSegmentConsumerStorage;
 import io.split.storages.LargeSegmentProducerStorage;
-import io.split.telemetry.domain.enums.UpdatesFromSSEEnum;
 import io.split.telemetry.storage.TelemetryRuntimeProducer;
 import io.split.storages.memory.InMemoryLargeSegmentStorage;
 import okhttp3.mockwebserver.Dispatcher;
@@ -1466,7 +1465,7 @@ public class LargeSegmentSynchronizerTest {
                 synchronizer.shutdown();
             }
 
-            Mockito.verify(telemetry).recordUpdatesFromSSE(UpdatesFromSSEEnum.LARGE_SEGMENTS);
+            Mockito.verify(telemetry).recordLargeSegmentUpdateFromSSE();
         } finally {
             fixture.close();
         }

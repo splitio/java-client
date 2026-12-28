@@ -5,9 +5,6 @@ import io.split.auth.Grant;
 import io.split.auth.TokenSource;
 import io.split.client.RequestDecorator;
 import io.split.client.dtos.RequestContext;
-import io.split.telemetry.domain.enums.HTTPLatenciesEnum;
-import io.split.telemetry.domain.enums.LastSynchronizationRecordsEnum;
-import io.split.telemetry.domain.enums.ResourceEnum;
 import io.split.telemetry.storage.TelemetryRuntimeProducer;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
@@ -38,6 +35,7 @@ public final class LargeSegmentHttpClient implements Closeable {
         this(httpClient, tokenSource, requestDecorator, null);
     }
 
+    /** Creates a client with custom headers and telemetry recording. */
     public LargeSegmentHttpClient(CloseableHttpClient httpClient, TokenSource tokenSource,
                                   RequestDecorator requestDecorator, TelemetryRuntimeProducer telemetry) {
         _httpClient = Objects.requireNonNull(httpClient, "httpClient");
@@ -102,21 +100,21 @@ public final class LargeSegmentHttpClient implements Closeable {
 
     private void recordSuccess(long start) {
         if (_telemetry != null) {
-            _telemetry.recordSuccessfulSync(LastSynchronizationRecordsEnum.LARGE_SEGMENTS, System.currentTimeMillis());
-            _telemetry.recordSyncLatency(HTTPLatenciesEnum.LARGE_SEGMENTS, System.currentTimeMillis() - start);
+            _telemetry.recordLargeSegmentSuccessfulSync(System.currentTimeMillis());
+            _telemetry.recordLargeSegmentSyncLatency(System.currentTimeMillis() - start);
         }
     }
 
     private void recordError(int status, long start) {
         if (_telemetry != null) {
-            _telemetry.recordSyncError(ResourceEnum.LARGE_SEGMENT_SYNC, status);
-            _telemetry.recordSyncLatency(HTTPLatenciesEnum.LARGE_SEGMENTS, System.currentTimeMillis() - start);
+            _telemetry.recordLargeSegmentSyncError(status);
+            _telemetry.recordLargeSegmentSyncLatency(System.currentTimeMillis() - start);
         }
     }
 
     private void recordLatency(long start) {
         if (_telemetry != null) {
-            _telemetry.recordSyncLatency(HTTPLatenciesEnum.LARGE_SEGMENTS, System.currentTimeMillis() - start);
+            _telemetry.recordLargeSegmentSyncLatency(System.currentTimeMillis() - start);
         }
     }
 

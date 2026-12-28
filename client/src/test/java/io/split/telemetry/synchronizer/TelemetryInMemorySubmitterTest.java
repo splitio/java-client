@@ -188,8 +188,8 @@ public class TelemetryInMemorySubmitterTest {
     @Test
     public void testLargeSegmentAggregates() throws Exception {
         TelemetryStorage telemetryStorage = new InMemoryTelemetryStorage();
-        telemetryStorage.recordSuccessfulSync(LastSynchronizationRecordsEnum.LARGE_SEGMENTS, 321);
-        telemetryStorage.recordUpdatesFromSSE(UpdatesFromSSEEnum.LARGE_SEGMENTS);
+        telemetryStorage.recordLargeSegmentSuccessfulSync(321);
+        telemetryStorage.recordLargeSegmentUpdateFromSSE();
         LargeSegmentConsumerStorage largeSegmentStorage = Mockito.mock(LargeSegmentConsumerStorage.class);
         Mockito.when(largeSegmentStorage.getSegmentCount()).thenReturn(2L);
         Mockito.when(largeSegmentStorage.getKeyCount()).thenReturn(3L);

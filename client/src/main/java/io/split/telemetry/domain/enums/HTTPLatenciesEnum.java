@@ -7,6 +7,5 @@ public enum HTTPLatenciesEnum {
     IMPRESSIONS_COUNT,
     EVENTS,
     TELEMETRY,
-    TOKEN,
-    LARGE_SEGMENTS
+    TOKEN
 }
