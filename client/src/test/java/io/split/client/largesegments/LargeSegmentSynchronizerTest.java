@@ -1461,8 +1461,23 @@ public class LargeSegmentSynchronizerTest {
     /** Verifies shutdown preserves the caller's interrupted status. */
     @Test
     public void shutdownPreservesInterruption() throws Exception {
-        Fixture fixture = new Fixture(10_000);
+        CountDownLatch downloadStarted = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        LargeSegmentSynchronizer.ContentDownloader content = (file, cancelled) -> {
+            downloadStarted.countDown();
+            try {
+                release.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new LargeSegmentContentResult.Failure("cancelled", null, null);
+        };
+        Fixture fixture = new Fixture(10_000, new InMemoryLargeSegmentStorage(10), upperBound -> 1, content);
         try {
+            fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/snapshot", 1)));
+            fixture.server.enqueue(new MockResponse().setBody("a\n"));
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            Assert.assertTrue(downloadStarted.await(5, TimeUnit.SECONDS));
             Thread.currentThread().interrupt();
             try {
                 fixture.synchronizer.shutdown();
@@ -1470,6 +1485,7 @@ public class LargeSegmentSynchronizerTest {
                 Assert.assertTrue(Thread.interrupted());
             }
         } finally {
+            release.countDown();
             fixture.close();
         }
     }
