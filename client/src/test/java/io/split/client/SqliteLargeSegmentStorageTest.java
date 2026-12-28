@@ -33,7 +33,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -523,25 +522,35 @@ public class SqliteLargeSegmentStorageTest {
         assertTemporaryDirectoryEmpty();
     }
 
+    /** Verifies stale commit tokens cannot publish a temporary generation. */
+    @Test
+    public void staleCommitCleansTemporaryBuild() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        LargeSegmentProducerStorage.CommitToken token = _storage.commitToken("segment");
+        commitSnapshot("segment", -1, 1, "a");
+
+        LargeSegmentProducerStorage.ApplyResult result = _storage.applySnapshot(token, "segment", -1, 2, 1,
+                stream("b\n"));
+
+        Assert.assertTrue(result instanceof LargeSegmentProducerStorage.StaleCommit);
+        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+        assertTemporaryDirectoryEmpty();
+    }
+
     /** Verifies retirement cleanup failures are contained and the new generation remains live. */
     @Test
     public void retirementCleanupFailureIsContained() throws Exception {
         newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
         commitSnapshot("segment", -1, 1, "a");
         Path previousDirectory = onlyDatabase().getParent();
-        AtomicReference<Path> restricted = new AtomicReference<>();
-        AtomicReference<java.util.Set<java.nio.file.attribute.PosixFilePermission>> permissions =
-                new AtomicReference<>();
-        replaceStorage(hooksRestrictPreviousGeneration(previousDirectory, restricted, permissions));
-        try {
-            LargeSegmentProducerStorage.ApplyResult result = _storage.applySnapshot(_storage.commitToken("segment"),
-                    "segment", 1, 2, 1, stream("b\n"));
-            Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Committed);
-            Assert.assertTrue(_storage.contains("segment", "b").isMember());
-            Assert.assertTrue(Files.exists(restricted.get()));
-        } finally {
-            Files.setPosixFilePermissions(restricted.get(), permissions.get());
-        }
+        replaceStorage(hooksDeleteFailure(previousDirectory));
+
+        LargeSegmentProducerStorage.ApplyResult result = _storage.applySnapshot(_storage.commitToken("segment"),
+                "segment", 1, 2, 1, stream("b\n"));
+
+        Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Committed);
+        Assert.assertTrue(_storage.contains("segment", "b").isMember());
+        Assert.assertTrue(Files.exists(previousDirectory));
     }
 
     /** Verifies a post-rename directory-sync failure cleans the unpublished generation. */
@@ -967,9 +976,7 @@ public class SqliteLargeSegmentStorageTest {
                 10, true, LargeSegmentsConfig.DEFAULT_MIN_FREE_DISK_BYTES, hooks);
     }
 
-    private static SqliteLargeSegmentStorage.WriteHooks hooksRestrictPreviousGeneration(
-            Path previousDirectory, AtomicReference<Path> restricted,
-            AtomicReference<java.util.Set<java.nio.file.attribute.PosixFilePermission>> permissions) {
+    private static SqliteLargeSegmentStorage.WriteHooks hooksDeleteFailure(Path previousDirectory) {
         return new SqliteLargeSegmentStorage.WriteHooks() {
             @Override
             public void beforeFsync(Path temporaryDirectory) { }
@@ -981,13 +988,12 @@ public class SqliteLargeSegmentStorageTest {
             public void afterRename(Path finalDirectory) { }
 
             @Override
-            public void afterPublish(Path finalDirectory) {
-                try {
-                    restricted.set(previousDirectory);
-                    permissions.set(Files.getPosixFilePermissions(restricted.get()));
-                    Files.setPosixFilePermissions(restricted.get(), java.util.Collections.emptySet());
-                } catch (IOException e) {
-                    throw new java.io.UncheckedIOException(e);
+            public void afterPublish(Path finalDirectory) { }
+
+            @Override
+            public void beforeDelete(Path directory) throws IOException {
+                if (directory.equals(previousDirectory)) {
+                    throw new java.nio.file.AccessDeniedException(directory.toString());
                 }
             }
         };

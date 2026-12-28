@@ -117,6 +117,9 @@ public class LargeSegmentContentClientTest {
                             () -> false, regularFile);
             Assert.assertTrue(notDirectory instanceof LargeSegmentContentResult.Failure);
             Files.deleteIfExists(regularFile);
+            org.junit.Assume.assumeTrue(java.nio.file.FileSystems.getDefault()
+                    .supportedFileAttributeViews().contains("posix"));
+            org.junit.Assume.assumeFalse("root".equals(System.getProperty("user.name")));
             Path unreadable = Files.createTempDirectory("large-segment-unreadable");
             java.util.Set<java.nio.file.attribute.PosixFilePermission> permissions =
                     Files.getPosixFilePermissions(unreadable);

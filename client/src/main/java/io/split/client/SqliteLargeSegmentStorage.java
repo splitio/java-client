@@ -596,7 +596,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 try (java.util.stream.Stream<Path> generations = Files.list(segmentDirectory)) {
                     generations.filter(Files::isDirectory)
                             .filter(path -> !active.contains(path))
-                            .forEach(SqliteLargeSegmentStorage::deleteRecursively);
+                            .forEach(this::deleteRecursively);
                 }
             }
         }
@@ -1151,12 +1151,13 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         }
     }
 
-    private static void deleteRecursively(Path directory) {
+    private void deleteRecursively(Path directory) {
         if (directory == null || !Files.exists(directory)) {
             return;
         }
         AtomicReference<IOException> cleanupFailure = new AtomicReference<>();
         try (java.util.stream.Stream<Path> stream = Files.walk(directory)) {
+            _writeHooks.beforeDelete(directory);
             stream.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
                 try {
                     deleteWithRetry(path);
@@ -1209,6 +1210,8 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         void afterRename(Path finalDirectory) throws IOException;
 
         void afterPublish(Path finalDirectory) throws RuntimeException;
+
+        default void beforeDelete(Path directory) throws IOException { }
     }
 
     private static final class SqliteCommitToken implements CommitToken {
