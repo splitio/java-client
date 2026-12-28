@@ -569,16 +569,18 @@ public class SqliteLargeSegmentStorageTest {
             Future<Boolean> first = executor.submit(() -> _storage.ensureFresh("segment"));
             AtomicBoolean secondResult = new AtomicBoolean(true);
             CountDownLatch secondStarted = new CountDownLatch(1);
-            Thread second = new Thread(() -> {
+            Future<?> second = executor.submit(() -> {
                 secondStarted.countDown();
                 secondResult.set(_storage.ensureFresh("segment"));
             });
-            second.start();
             Assert.assertTrue(entered.await(5, TimeUnit.SECONDS));
             Assert.assertEquals(2, checks.get());
             Assert.assertTrue(secondStarted.await(5, TimeUnit.SECONDS));
-            second.interrupt();
-            second.join(5_000);
+            second.cancel(true);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (secondResult.get() && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
             Assert.assertFalse(secondResult.get());
             release.countDown();
             Assert.assertTrue(first.get(5, TimeUnit.SECONDS));

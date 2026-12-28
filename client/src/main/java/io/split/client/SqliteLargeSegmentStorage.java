@@ -1166,7 +1166,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         if (verificationExecutor != null) {
             verificationExecutor.shutdownNow();
             try {
-                verificationExecutor.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
+                verificationExecutor.awaitTermination(5, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
