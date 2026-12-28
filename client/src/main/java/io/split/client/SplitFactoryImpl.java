@@ -268,8 +268,8 @@ public class SplitFactoryImpl implements SplitFactory {
             } else {
                 largeSegmentStorage = new SqliteLargeSegmentStorage(this::largeSegmentStorageRoot,
                         largeSegmentTokenSource, config.largeSegments().verification(),
-                        config.largeSegments().fullCheckInterval(), config.largeSegments().preferSqliteArtifact(),
-                        config.largeSegments().minFreeDiskBytes());
+                        config.largeSegments().fullCheckInterval(), config.largeSegments().fullCheckIntervalMillis(),
+                        config.largeSegments().preferSqliteArtifact(), config.largeSegments().minFreeDiskBytes());
             }
             largeSegmentHttpClient = new LargeSegmentHttpClient(buildLargeSegmentsHttpClient(config, sslContext),
                     largeSegmentTokenSource, _requestDecorator);

@@ -4,6 +4,7 @@ import io.split.auth.Grant;
 import io.split.client.dtos.LargeSegmentDefinitionV2;
 import io.split.client.largesegments.LargeSegmentContentClient;
 import io.split.client.largesegments.SqliteArtifactStorage;
+import io.split.client.utils.SplitExecutorFactory;
 import io.split.auth.TokenSource;
 import io.split.storages.LargeSegmentConsumerStorage;
 import io.split.storages.LargeSegmentProducerStorage;
@@ -44,6 +45,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -70,6 +73,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private final Clock _clock;
     private final LargeSegmentsConfig.Verification _verification;
     private final int _fullCheckInterval;
+    private final long _fullCheckIntervalMillis;
     private final boolean _preferSqliteArtifact;
     private final long _minFreeDiskBytes;
     private final WriteHooks _writeHooks;
@@ -85,7 +89,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private volatile boolean _initialized;
     private volatile boolean _closed;
     private volatile boolean _engineMissing;
-    private volatile Thread _verificationThread;
+    private volatile ExecutorService _verificationExecutor;
     private volatile String _lastInitializationDiagnostic;
     private boolean _directoryFsyncUnsupported;
     private LocalLargeSegmentStorageRoot _root;
@@ -112,18 +116,36 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     SqliteLargeSegmentStorage(Supplier<LocalLargeSegmentStorageRoot> rootSupplier, TokenSource tokens, Clock clock,
                               LargeSegmentsConfig.Verification verification, int fullCheckInterval,
                               boolean preferSqliteArtifact, long minFreeDiskBytes) {
-        this(rootSupplier, tokens, clock, verification, fullCheckInterval, preferSqliteArtifact, minFreeDiskBytes,
+        this(rootSupplier, tokens, clock, verification, fullCheckInterval,
+                LargeSegmentsConfig.DEFAULT_FULL_CHECK_INTERVAL_MILLIS, preferSqliteArtifact, minFreeDiskBytes,
                 WriteHooks.NONE);
     }
 
     SqliteLargeSegmentStorage(Supplier<LocalLargeSegmentStorageRoot> rootSupplier, TokenSource tokens, Clock clock,
                               LargeSegmentsConfig.Verification verification, int fullCheckInterval,
                               boolean preferSqliteArtifact, long minFreeDiskBytes, WriteHooks writeHooks) {
+        this(rootSupplier, tokens, clock, verification, fullCheckInterval,
+                LargeSegmentsConfig.DEFAULT_FULL_CHECK_INTERVAL_MILLIS, preferSqliteArtifact, minFreeDiskBytes,
+                writeHooks);
+    }
+
+    SqliteLargeSegmentStorage(Supplier<LocalLargeSegmentStorageRoot> rootSupplier, TokenSource tokens,
+                              LargeSegmentsConfig.Verification verification, int fullCheckInterval,
+                              long fullCheckIntervalMillis, boolean preferSqliteArtifact, long minFreeDiskBytes) {
+        this(rootSupplier, tokens, Clock.systemUTC(), verification, fullCheckInterval, fullCheckIntervalMillis,
+                preferSqliteArtifact, minFreeDiskBytes, WriteHooks.NONE);
+    }
+
+    SqliteLargeSegmentStorage(Supplier<LocalLargeSegmentStorageRoot> rootSupplier, TokenSource tokens, Clock clock,
+                              LargeSegmentsConfig.Verification verification, int fullCheckInterval,
+                              long fullCheckIntervalMillis, boolean preferSqliteArtifact, long minFreeDiskBytes,
+                              WriteHooks writeHooks) {
         _rootSupplier = rootSupplier;
         _tokens = tokens;
         _clock = clock;
         _verification = verification;
         _fullCheckInterval = fullCheckInterval;
+        _fullCheckIntervalMillis = fullCheckIntervalMillis;
         _preferSqliteArtifact = preferSqliteArtifact;
         _minFreeDiskBytes = minFreeDiskBytes;
         _writeHooks = writeHooks;
@@ -467,27 +489,31 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         }
         long verifiedAt = generation._verifiedAt;
         long now = _clock.millis();
-        return verifiedAt > 0 && now >= verifiedAt && now - verifiedAt < _fullCheckInterval;
+        return verifiedAt > 0 && now >= verifiedAt && now - verifiedAt < _fullCheckIntervalMillis;
     }
 
     private boolean verifyFresh(String name, AtomicReference<Generation> slot, Generation generation) {
+        if (_closed || _segments.get(name) != slot || slot.get() != generation) {
+            return false;
+        }
+        if (isFresh(generation)) {
+            return true;
+        }
+        String error = null;
+        try {
+            error = validateArtifact(generation._path, generation._keyCount, true);
+        } catch (IOException | SQLException | RuntimeException e) {
+            error = e.getClass().getSimpleName();
+        }
         synchronized (_writerLock) {
             if (_closed || _segments.get(name) != slot || slot.get() != generation) {
                 return false;
             }
-            if (isFresh(generation)) {
+            if (error == null) {
+                generation._verifiedAt = _clock.millis();
                 return true;
             }
-            try {
-                String error = validateArtifact(generation._path, generation._keyCount, true);
-                if (error == null) {
-                    generation._verifiedAt = _clock.millis();
-                    return true;
-                }
-                LOG.warn("Large segment {} full verification failed ({})", name, error);
-            } catch (IOException | SQLException | RuntimeException e) {
-                LOG.warn("Large segment {} full verification failed ({})", name, e.getClass().getSimpleName());
-            }
+            LOG.warn("Large segment {} full verification failed ({})", name, error);
             markCorrupt(name, generation);
             return false;
         }
@@ -497,9 +523,9 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         if (_verification != LargeSegmentsConfig.Verification.FULL) {
             return;
         }
-        _verificationThread = new Thread(this::verificationLoop, "split-large-segment-sqlite-verifier");
-        _verificationThread.setDaemon(true);
-        _verificationThread.start();
+        _verificationExecutor = SplitExecutorFactory.buildExecutorService(null,
+                "split-large-segment-sqlite-verifier");
+        _verificationExecutor.execute(this::verificationLoop);
     }
 
     private void verificationLoop() {
@@ -538,7 +564,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         for (Map.Entry<String, AtomicReference<Generation>> entry : _segments.entrySet()) {
             Generation generation = entry.getValue().get();
             if (generation != null && generation._state == State.VALID && !isFresh(generation)) {
-                verifyFresh(entry.getKey(), entry.getValue(), generation);
+                ensureFresh(entry.getKey());
                 return true;
             }
         }
@@ -804,7 +830,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 forceDirectory(finalDirectory.getParent().getParent());
                 Generation next = new Generation(State.VALID, targetCn, finalDirectory.resolve("keys.sqlite"),
                         keys, build, ENGINE_VERSION);
-                next._verifiedAt = _verification == LargeSegmentsConfig.Verification.FULL ? _clock.millis() : 0;
+                next._verifiedAt = requiresFullCheck() ? _clock.millis() : 0;
                 if (!persistState(start._name, next)) {
                     deleteRecursively(finalDirectory);
                     return new Error("state_error", null);
@@ -955,7 +981,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     }
 
     private String validateArtifact(Path file, int expectedKeys) throws IOException, SQLException {
-        return validateArtifact(file, expectedKeys, _verification == LargeSegmentsConfig.Verification.FULL);
+        return validateArtifact(file, expectedKeys, requiresFullCheck());
     }
 
     private String validateArtifact(Path file, int expectedKeys, boolean fullCheck) throws IOException, SQLException {
@@ -999,6 +1025,11 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             }
             return null;
         }
+    }
+
+    private boolean requiresFullCheck() {
+        return _verification == LargeSegmentsConfig.Verification.FULL
+                || (_completedBuilds.get() + 1) % _fullCheckInterval == 0;
     }
 
     private Path nextGenerationDirectory(String name, long targetCn) throws IOException {
@@ -1126,16 +1157,16 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
 
     @Override
     public void close() {
-        Thread verificationThread;
+        ExecutorService verificationExecutor;
         synchronized (_writerLock) {
             _closed = true;
-            verificationThread = _verificationThread;
+            verificationExecutor = _verificationExecutor;
             _writerLock.notifyAll();
         }
-        if (verificationThread != null) {
-            verificationThread.interrupt();
+        if (verificationExecutor != null) {
+            verificationExecutor.shutdownNow();
             try {
-                verificationThread.join();
+                verificationExecutor.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -1362,6 +1393,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
 
         void afterPublish(Path finalDirectory) throws RuntimeException;
 
+        /** Runs before a full SQLite integrity check. */
         default void beforeFullCheck(Path file) throws IOException { }
 
         default void beforeDelete(Path directory) throws IOException { }

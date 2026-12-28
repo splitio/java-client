@@ -23,9 +23,11 @@ public final class LargeSegmentsConfig {
     /** Default maximum number of concurrent content fetches. */
     public static final int DEFAULT_MAX_CONCURRENT_FETCHES = 5;
     /** Default SQLite verification mode. */
-    public static final Verification DEFAULT_VERIFICATION = Verification.FULL;
-    /** Default interval in milliseconds between full integrity checks (one hour). */
-    public static final int DEFAULT_FULL_CHECK_INTERVAL = 3_600_000;
+    public static final Verification DEFAULT_VERIFICATION = Verification.QUICK;
+    /** Default number of SQLite builds between full integrity checks. */
+    public static final int DEFAULT_FULL_CHECK_INTERVAL = 10;
+    /** Default freshness interval in milliseconds for background verification (one hour). */
+    public static final long DEFAULT_FULL_CHECK_INTERVAL_MILLIS = 3_600_000L;
     /** Default minimum free disk space reserved after a download and build (64 MiB). */
     public static final long DEFAULT_MIN_FREE_DISK_BYTES = 64L * 1024 * 1024;
     /** Default preference for SQLite snapshot artifacts. */
@@ -47,12 +49,14 @@ public final class LargeSegmentsConfig {
     private final int _maxConcurrentFetches;
     private final Verification _verification;
     private final int _fullCheckInterval;
+    private final long _fullCheckIntervalMillis;
     private final boolean _preferSqliteArtifact;
     private final long _minFreeDiskBytes;
 
     private LargeSegmentsConfig(boolean enabled, String engine, String storagePath, long memoryMaxKeys,
                                 int maxConcurrentSyncs, int maxConcurrentFetches, Verification verification,
-                                int fullCheckInterval, boolean preferSqliteArtifact, long minFreeDiskBytes) {
+                                int fullCheckInterval, long fullCheckIntervalMillis, boolean preferSqliteArtifact,
+                                long minFreeDiskBytes) {
         _enabled = enabled;
         _engine = engine;
         _storagePath = storagePath;
@@ -61,6 +65,7 @@ public final class LargeSegmentsConfig {
         _maxConcurrentFetches = maxConcurrentFetches;
         _verification = verification;
         _fullCheckInterval = fullCheckInterval;
+        _fullCheckIntervalMillis = fullCheckIntervalMillis;
         _preferSqliteArtifact = preferSqliteArtifact;
         _minFreeDiskBytes = minFreeDiskBytes;
     }
@@ -98,9 +103,14 @@ public final class LargeSegmentsConfig {
         return _verification;
     }
 
-    /** Returns the interval in milliseconds between full integrity checks. */
+    /** Returns the number of SQLite builds between full integrity checks. */
     public int fullCheckInterval() {
         return _fullCheckInterval;
+    }
+
+    /** Returns the freshness interval in milliseconds for background verification. */
+    public long fullCheckIntervalMillis() {
+        return _fullCheckIntervalMillis;
     }
 
     /** Returns whether SQLite snapshot artifacts are preferred over text snapshots. */
@@ -126,6 +136,7 @@ public final class LargeSegmentsConfig {
         private int _maxConcurrentFetches = DEFAULT_MAX_CONCURRENT_FETCHES;
         private Verification _verification = DEFAULT_VERIFICATION;
         private int _fullCheckInterval = DEFAULT_FULL_CHECK_INTERVAL;
+        private long _fullCheckIntervalMillis = DEFAULT_FULL_CHECK_INTERVAL_MILLIS;
         private boolean _fullCheckIntervalWarningIssued;
         private boolean _preferSqliteArtifact = DEFAULT_PREFER_SQLITE_ARTIFACT;
         private long _minFreeDiskBytes = DEFAULT_MIN_FREE_DISK_BYTES;
@@ -188,15 +199,21 @@ public final class LargeSegmentsConfig {
             return this;
         }
 
-        /** Sets SQLite verification. Default is {@link Verification#FULL}. */
+        /** Sets SQLite verification. Default is {@link Verification#QUICK}. */
         public Builder verification(Verification verification) {
             _verification = verification;
             return this;
         }
 
-        /** Sets milliseconds between full checks. Non-positive values use the default with a warning. */
+        /** Sets the builds between full checks. Non-positive values use the default with a warning. */
         public Builder fullCheckInterval(int fullCheckInterval) {
             _fullCheckInterval = fullCheckInterval;
+            return this;
+        }
+
+        /** Sets milliseconds between background freshness checks. Non-positive values use the default. */
+        public Builder fullCheckIntervalMillis(long fullCheckIntervalMillis) {
+            _fullCheckIntervalMillis = fullCheckIntervalMillis;
             return this;
         }
 
@@ -231,6 +248,14 @@ public final class LargeSegmentsConfig {
                 }
                 _fullCheckInterval = DEFAULT_FULL_CHECK_INTERVAL;
             }
+            if (_fullCheckIntervalMillis <= 0) {
+                if (!_fullCheckIntervalWarningIssued) {
+                    LOG.warn("largeSegments fullCheckIntervalMillis must be positive; using default {}",
+                            DEFAULT_FULL_CHECK_INTERVAL_MILLIS);
+                    _fullCheckIntervalWarningIssued = true;
+                }
+                _fullCheckIntervalMillis = DEFAULT_FULL_CHECK_INTERVAL_MILLIS;
+            }
             if (_minFreeDiskBytes < 0) {
                 if (!_minFreeDiskBytesWarningIssued) {
                     LOG.warn("largeSegments minFreeDiskBytes must not be negative; using default {}",
@@ -241,7 +266,7 @@ public final class LargeSegmentsConfig {
             }
             return new LargeSegmentsConfig(_enabled, _engine, _storagePath, _memoryMaxKeys,
                     _maxConcurrentSyncs, _maxConcurrentFetches, _verification, _fullCheckInterval,
-                    _preferSqliteArtifact, _minFreeDiskBytes);
+                    _fullCheckIntervalMillis, _preferSqliteArtifact, _minFreeDiskBytes);
         }
     }
 }

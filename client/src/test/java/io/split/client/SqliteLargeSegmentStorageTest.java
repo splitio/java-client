@@ -653,12 +653,11 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertTrue((Boolean) verifyFresh.invoke(_storage, "segment", slot, generation));
         commitSnapshot("segment", 1, 2, "b");
         Assert.assertFalse((Boolean) verifyFresh.invoke(_storage, "segment", slot, generation));
-        java.lang.reflect.Field threadField = SqliteLargeSegmentStorage.class.getDeclaredField("_verificationThread");
-        threadField.setAccessible(true);
-        Thread verifier = (Thread) threadField.get(_storage);
-        verifier.interrupt();
-        verifier.join(5_000);
-        Assert.assertFalse(verifier.isAlive());
+        java.lang.reflect.Field executorField = SqliteLargeSegmentStorage.class.getDeclaredField("_verificationExecutor");
+        executorField.setAccessible(true);
+        ExecutorService verifier = (ExecutorService) executorField.get(_storage);
+        verifier.shutdownNow();
+        Assert.assertTrue(verifier.awaitTermination(5, TimeUnit.SECONDS));
         clock.advance(3_600_000);
         java.lang.reflect.Field checksField = SqliteLargeSegmentStorage.class.getDeclaredField("_freshChecks");
         checksField.setAccessible(true);
