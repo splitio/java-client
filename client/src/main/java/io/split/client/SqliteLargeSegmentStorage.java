@@ -578,6 +578,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                     ensureFresh(entry.getKey());
                 } catch (RuntimeException e) {
                     LOG.warn("Large segment {} background verification failed", entry.getKey(), e);
+                    return false;
                 }
                 return true;
             }
