@@ -274,8 +274,8 @@ public final class LargeSegmentContentClient {
         } finally {
             if (fileMode && !retainTemporary) {
                 if (success != null) {
-                    try {
-                        success.decompressingStream().close();
+                    try (InputStream ignored = success.decompressingStream()) {
+                        // The temporary stream owns cleanup of its downloaded file.
                     } catch (IOException e) {
                         LOG.debug("Unable to close a temporary large segment stream after download failure", e);
                     }
