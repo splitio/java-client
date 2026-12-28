@@ -530,13 +530,21 @@ public class SqliteLargeSegmentStorageTest {
         newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
         commitSnapshot("segment", -1, 7, "a");
         Path generation = onlyDatabase().getParent();
+        commitSnapshot("missing", -1, 4, "c");
+        Path missingGeneration = _root.path().resolve("segments")
+                .resolve(LocalLargeSegmentStorageRoot.segmentDirectoryName("missing"))
+                .resolve(LocalLargeSegmentStorageRoot.generationDirectoryName(4, 2));
         _storage.close();
         Files.write(generation.resolve("keys.sqlite"), new byte[] {1, 2, 3});
+        Files.delete(missingGeneration.resolve("keys.sqlite"));
         reopenStorage(LargeSegmentsConfig.Verification.QUICK, 10, CLOCK, SqliteLargeSegmentStorage.WriteHooks.NONE);
 
         Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
                 _storage.contains("segment", "a").state());
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
+                _storage.contains("missing", "c").state());
         Assert.assertFalse(Files.exists(generation));
+        Assert.assertFalse(Files.exists(missingGeneration));
         Assert.assertTrue(_root.readState(CLOCK).segments.isEmpty());
         commitSnapshot("segment", -1, 8, "b");
         Assert.assertTrue(_storage.contains("segment", "b").isMember());
@@ -559,12 +567,21 @@ public class SqliteLargeSegmentStorageTest {
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
             Future<Boolean> first = executor.submit(() -> _storage.ensureFresh("segment"));
-            Future<Boolean> second = executor.submit(() -> _storage.ensureFresh("segment"));
+            AtomicBoolean secondResult = new AtomicBoolean(true);
+            CountDownLatch secondStarted = new CountDownLatch(1);
+            Thread second = new Thread(() -> {
+                secondStarted.countDown();
+                secondResult.set(_storage.ensureFresh("segment"));
+            });
+            second.start();
             Assert.assertTrue(entered.await(5, TimeUnit.SECONDS));
             Assert.assertEquals(2, checks.get());
+            Assert.assertTrue(secondStarted.await(5, TimeUnit.SECONDS));
+            second.interrupt();
+            second.join(5_000);
+            Assert.assertFalse(secondResult.get());
             release.countDown();
             Assert.assertTrue(first.get(5, TimeUnit.SECONDS));
-            Assert.assertTrue(second.get(5, TimeUnit.SECONDS));
             Assert.assertTrue(_storage.ensureFresh("segment"));
             Assert.assertEquals(2, checks.get());
         } finally {
@@ -593,6 +610,82 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertTrue(_storage.contains("segment", "b").isMember());
     }
 
+    /** Verifies local verification I/O failures are contained and mark the generation corrupt. */
+    @Test
+    public void freshnessCheckIoFailureIsContained() throws Exception {
+        MutableClock clock = new MutableClock();
+        AtomicBoolean fail = new AtomicBoolean();
+        newStorage(LargeSegmentsConfig.Verification.FULL, 60_000, true, clock, failingVerificationHook(fail));
+        commitSnapshot("segment", -1, 1, "a");
+        clock.advance(3_600_000);
+        fail.set(true);
+
+        Assert.assertFalse(_storage.ensureFresh("segment"));
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.CORRUPT,
+                _storage.contains("segment", "a").state());
+    }
+
+    /** Verifies freshness checks handle null, missing, empty, and closed storage inputs. */
+    @Test
+    public void ensureFreshBoundaryInputsAreContained() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.FULL, 60_000, true);
+        Assert.assertFalse(_storage.ensureFresh(null));
+        Assert.assertFalse(_storage.ensureFresh("missing"));
+        Assert.assertTrue(_storage.setEmpty("empty", -1, 1) instanceof LargeSegmentProducerStorage.Committed);
+        Assert.assertTrue(_storage.ensureFresh("empty"));
+    }
+
+    /** Verifies verification handles generation changes, failed futures, and thread interruption. */
+    @Test
+    public void freshnessFailuresAndSlotChangesAreContained() throws Exception {
+        MutableClock clock = new MutableClock();
+        newStorage(LargeSegmentsConfig.Verification.FULL, 60_000, true, clock,
+                SqliteLargeSegmentStorage.WriteHooks.NONE);
+        commitSnapshot("segment", -1, 1, "a");
+        java.lang.reflect.Field segmentsField = SqliteLargeSegmentStorage.class.getDeclaredField("_segments");
+        segmentsField.setAccessible(true);
+        java.util.Map<?, ?> slots = (java.util.Map<?, ?>) segmentsField.get(_storage);
+        Object slot = slots.get("segment");
+        Object generation = ((java.util.concurrent.atomic.AtomicReference<?>) slot).get();
+        java.lang.reflect.Method verifyFresh = SqliteLargeSegmentStorage.class.getDeclaredMethod("verifyFresh",
+                String.class, java.util.concurrent.atomic.AtomicReference.class, generation.getClass());
+        verifyFresh.setAccessible(true);
+        Assert.assertTrue((Boolean) verifyFresh.invoke(_storage, "segment", slot, generation));
+        commitSnapshot("segment", 1, 2, "b");
+        Assert.assertFalse((Boolean) verifyFresh.invoke(_storage, "segment", slot, generation));
+        java.lang.reflect.Field threadField = SqliteLargeSegmentStorage.class.getDeclaredField("_verificationThread");
+        threadField.setAccessible(true);
+        Thread verifier = (Thread) threadField.get(_storage);
+        verifier.interrupt();
+        verifier.join(5_000);
+        Assert.assertFalse(verifier.isAlive());
+        clock.advance(3_600_000);
+        java.lang.reflect.Field checksField = SqliteLargeSegmentStorage.class.getDeclaredField("_freshChecks");
+        checksField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, java.util.concurrent.CompletableFuture<Boolean>> checks =
+                (java.util.Map<String, java.util.concurrent.CompletableFuture<Boolean>>) checksField.get(_storage);
+        java.util.concurrent.CompletableFuture<Boolean> failed = new java.util.concurrent.CompletableFuture<>();
+        failed.completeExceptionally(new IOException("injected verification failure"));
+        checks.put("segment", failed);
+        Assert.assertFalse(_storage.ensureFresh("segment"));
+        checks.clear();
+    }
+
+    /** Verifies close preserves interruption while stopping the background verifier. */
+    @Test
+    public void closeDuringVerificationPreservesInterruption() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.FULL, 60_000, true);
+        commitSnapshot("segment", -1, 1, "a");
+        Thread.currentThread().interrupt();
+        try {
+            _storage.close();
+        } finally {
+            Assert.assertTrue(Thread.interrupted());
+        }
+        Assert.assertFalse(_storage.verifyNextSegment());
+    }
+
     /** Verifies the background verifier checks a stale segment and quick mode disables it. */
     @Test
     public void backgroundVerificationHonorsModeAndInterval() throws Exception {
@@ -614,6 +707,7 @@ public class SqliteLargeSegmentStorageTest {
                 verificationHooks(checks, new AtomicBoolean(), new CountDownLatch(0), new CountDownLatch(0)));
         commitSnapshot("quick", -1, 1, "a");
         clock.advance(3_600_000);
+        Assert.assertTrue(_storage.ensureFresh("quick"));
         Assert.assertFalse(_storage.verifyNextSegment());
         Assert.assertEquals(2, checks.get());
     }
@@ -1080,6 +1174,29 @@ public class SqliteLargeSegmentStorageTest {
         Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null, "env-one"));
         _storage = new SqliteLargeSegmentStorage(() -> _root, tokens, clock, verification, fullCheckInterval,
                 true, LargeSegmentsConfig.DEFAULT_MIN_FREE_DISK_BYTES, writeHooks);
+    }
+
+    private static SqliteLargeSegmentStorage.WriteHooks failingVerificationHook(AtomicBoolean fail) {
+        return new SqliteLargeSegmentStorage.WriteHooks() {
+            @Override
+            public void beforeFsync(Path temporaryDirectory) { }
+
+            @Override
+            public void beforeRename(Path temporaryDirectory, Path finalDirectory) { }
+
+            @Override
+            public void afterRename(Path finalDirectory) { }
+
+            @Override
+            public void afterPublish(Path finalDirectory) { }
+
+            @Override
+            public void beforeFullCheck(Path file) throws IOException {
+                if (fail.get()) {
+                    throw new IOException("injected verification I/O failure");
+                }
+            }
+        };
     }
 
     private static SqliteLargeSegmentStorage.WriteHooks verificationHooks(

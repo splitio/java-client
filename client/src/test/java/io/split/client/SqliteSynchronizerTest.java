@@ -263,6 +263,25 @@ public class SqliteSynchronizerTest {
         Assert.assertEquals(2, _server.getRequestCount());
     }
 
+    /** Verifies the default freshness capability preserves existing storage implementations. */
+    @Test
+    public void defaultEnsureFreshIsTrue() {
+        SqliteArtifactStorage storage = new SqliteArtifactStorage() {
+            @Override
+            public boolean preferSqliteArtifact() {
+                return false;
+            }
+
+            @Override
+            public LargeSegmentProducerStorage.ApplyResult adoptFile(
+                    LargeSegmentProducerStorage.CommitToken token, String name, long expectedStartCn, long targetCn,
+                    long keys, InputStream stream) {
+                return new LargeSegmentProducerStorage.Invalid("unused");
+            }
+        };
+        Assert.assertTrue(storage.ensureFresh("segment"));
+    }
+
     /** Verifies a quick-valid persisted generation supplies since to the first RFD after restart. */
     @Test
     public void restartUsesPersistedChangeNumberForFirstRfd() throws Exception {
