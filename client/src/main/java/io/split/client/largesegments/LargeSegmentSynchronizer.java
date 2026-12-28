@@ -637,6 +637,9 @@ public final class LargeSegmentSynchronizer {
                 if ("temporary_downloads_unsupported".equals(e.getMessage())) {
                     return _contentClient.download(file, cancelled);
                 }
+                if ("temporary_download_security".equals(e.getMessage())) {
+                    return new LargeSegmentContentResult.Failure("local_io", null, e);
+                }
                 return new LargeSegmentContentResult.Failure("stream_error", null, e);
             } catch (RuntimeException e) {
                 return new LargeSegmentContentResult.Failure("stream_error", null, e);

@@ -28,6 +28,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -278,6 +279,51 @@ public class LargeSegmentContentClientTest {
             Assert.assertEquals(LargeSegmentContentClient.SIZE_MISMATCH, result.reason());
             server.shutdown();
         }
+    }
+
+    /** Verifies local stream wrappers preserve bytes and classify filesystem failures. */
+    @Test
+    public void localStreamsPreserveContentAndClassification() throws Exception {
+        Path directory = Files.createTempDirectory("large-segment-local-io");
+        Path nested = directory.resolve("nested");
+        LargeSegmentContentClient.createLocalDirectories(nested);
+        Path file = nested.resolve("content.bin");
+        byte[] content = bytes("local-content");
+        try (OutputStream output = LargeSegmentContentClient.newLocalOutput(file)) {
+            output.write(content);
+        }
+        try (InputStream input = LargeSegmentContentClient.newLocalInput(file)) {
+            Assert.assertArrayEquals(content, bytes(input));
+        }
+        Assert.assertEquals("disk_full", LargeSegmentContentClient.localFailure(
+                new IOException("ENOSPC: no space left on device")).reason());
+        Assert.assertEquals("local_io", LargeSegmentContentClient.localFailure(
+                new IOException("permission denied")).reason());
+        Files.deleteIfExists(file);
+        Files.deleteIfExists(nested);
+        Files.deleteIfExists(directory);
+    }
+
+    /** Verifies response-close failures close the stream and remove owned temporary content. */
+    @Test
+    public void responseCloseFailureCleansTemporaryContent() throws Exception {
+        byte[] content = bytes("content");
+        Path directory = Files.createTempDirectory("large-segment-response-close");
+        BasicClassicHttpResponse classic = new BasicClassicHttpResponse(200);
+        classic.setEntity(new InputStreamEntity(new ByteArrayInputStream(content), -1,
+                ContentType.APPLICATION_OCTET_STREAM));
+        CloseableHttpResponse response = CloseableHttpResponse.create(classic, (closeable, mode) -> {
+            throw new IOException("response close failure");
+        });
+        CloseableHttpClient apache = Mockito.mock(CloseableHttpClient.class);
+        Mockito.when(apache.execute(Mockito.anyObject())).thenReturn(response);
+        LargeSegmentContentClient client = new LargeSegmentContentClient(new LargeSegmentHttpClient(apache, tokens()));
+
+        LargeSegmentContentResult result = client.downloadToDirectory(
+                file(URI.create("https://example.test/content"), content, 0, hash(content)), () -> false, directory);
+
+        Assert.assertTrue(result instanceof LargeSegmentContentResult.RetryableError);
+        Assert.assertFalse(Files.exists(directory));
     }
 
     /** Verifies oversized bodies stop at the first excess chunk and close the response. */

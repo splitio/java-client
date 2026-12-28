@@ -770,6 +770,34 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertEquals(10_000, _storage.diskSpaceDiagnosticCount());
     }
 
+    /** Verifies disk diagnostics cannot cross a removed and recreated slot identity. */
+    @Test
+    public void diskDiagnosticsRequireTheSameSlotIdentity() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        Assert.assertNotNull(_storage.commitToken("segment"));
+        java.lang.reflect.Field segmentsField = SqliteLargeSegmentStorage.class.getDeclaredField("_segments");
+        segmentsField.setAccessible(true);
+        java.util.Map<?, ?> slots = (java.util.Map<?, ?>) segmentsField.get(_storage);
+        java.util.concurrent.atomic.AtomicReference<?> oldSlot =
+                (java.util.concurrent.atomic.AtomicReference<?>) slots.get("segment");
+        java.lang.reflect.Method rejected = SqliteLargeSegmentStorage.class.getDeclaredMethod("diskSpaceRejected",
+                String.class, java.util.concurrent.atomic.AtomicReference.class, Throwable.class);
+        rejected.setAccessible(true);
+        _storage.remove("segment");
+        Assert.assertNotNull(_storage.commitToken("segment"));
+        rejected.invoke(_storage, "segment", oldSlot, new IOException("stale"));
+        Assert.assertEquals(0, _storage.diskSpaceDiagnosticCount());
+        rejected.invoke(_storage, "segment", slots.get("segment"), new IOException("current"));
+        Assert.assertEquals(1, _storage.diskSpaceDiagnosticCount());
+        java.lang.reflect.Method cleared = SqliteLargeSegmentStorage.class.getDeclaredMethod("clearDiskSpaceDiagnostic",
+                String.class, java.util.concurrent.atomic.AtomicReference.class);
+        cleared.setAccessible(true);
+        cleared.invoke(_storage, "segment", oldSlot);
+        Assert.assertEquals(1, _storage.diskSpaceDiagnosticCount());
+        cleared.invoke(_storage, "segment", slots.get("segment"));
+        Assert.assertEquals(0, _storage.diskSpaceDiagnosticCount());
+    }
+
     /** Verifies removal clears disk diagnostics and obsolete checks cannot reinsert them. */
     @Test
     public void removeClearsDiskSpaceDiagnostics() throws Exception {

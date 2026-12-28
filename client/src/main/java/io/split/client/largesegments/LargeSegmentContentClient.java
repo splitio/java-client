@@ -10,6 +10,7 @@ import org.slf4j.LoggerFactory;
 import java.io.ByteArrayInputStream;
 import java.io.EOFException;
 import java.io.FilterInputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -107,6 +108,7 @@ public final class LargeSegmentContentClient {
                                                        Path temporaryDirectory) {
         boolean fileMode = temporaryDirectory != null;
         boolean retainTemporary = false;
+        LargeSegmentContentResult.Success success = null;
         try {
         if (file == null) {
             return new LargeSegmentContentResult.Failure("invalid_url", null, null);
@@ -155,13 +157,13 @@ public final class LargeSegmentContentClient {
             MessageDigest digest = newSha256();
             Path contentFile = fileMode ? temporaryDirectory.resolve("content.bin") : null;
             if (fileMode) {
-                Files.createDirectories(temporaryDirectory);
+                createLocalDirectories(temporaryDirectory);
             }
             List<byte[]> contentChunks = new ArrayList<>();
             byte[] gzipPrefix = new byte[2];
             int gzipPrefixSize = 0;
             long actualSize = 0;
-            try (OutputStream output = fileMode ? Files.newOutputStream(contentFile) : null) {
+            try (OutputStream output = fileMode ? newLocalOutput(contentFile) : null) {
                 InputStream body = response.body();
                 byte[] currentChunk = new byte[BUFFER_SIZE];
                 int currentChunkSize = 0;
@@ -223,17 +225,16 @@ public final class LargeSegmentContentClient {
             }
 
             try {
-                InputStream stream = fileMode ? Files.newInputStream(contentFile) : newContentStream(contentChunks);
+                InputStream stream = fileMode ? newLocalInput(contentFile) : newContentStream(contentChunks);
                 try {
                     if (file.compression == COMPRESSION_GZIP) {
-                        validateGzip(fileMode ? Files.newInputStream(contentFile) : newContentStream(contentChunks));
+                        validateGzip(fileMode ? newLocalInput(contentFile) : newContentStream(contentChunks));
                         stream = new GZIPInputStream(stream);
                     }
                     if (fileMode) {
                         stream = new DeleteOnCloseInputStream(stream, temporaryDirectory);
-                        retainTemporary = true;
                     }
-                    return new LargeSegmentContentResult.Success(stream, contentChunks.size());
+                    success = new LargeSegmentContentResult.Success(stream, contentChunks.size());
                 } catch (IOException | RuntimeException e) {
                     if (fileMode) {
                         try {
@@ -244,11 +245,15 @@ public final class LargeSegmentContentClient {
                     }
                     throw e;
                 }
+            } catch (LocalContentException e) {
+                return localFailure(e);
             } catch (EOFException e) {
                 return new LargeSegmentContentResult.RetryableError("network", null, null, e);
             } catch (IOException e) {
                 return new LargeSegmentContentResult.Failure(FORMAT_MISMATCH, null, e);
             }
+        } catch (LocalContentException e) {
+            return localFailure(e);
         } catch (LargeSegmentHttpException e) {
             return fromHttpError(e);
         } catch (AuthError e) {
@@ -257,15 +262,142 @@ public final class LargeSegmentContentClient {
                     : new LargeSegmentContentResult.Failure(e.reason(), null, e);
         } catch (IOException e) {
             return new LargeSegmentContentResult.RetryableError("network", null, null, e);
+        } catch (SecurityException e) {
+            return fileMode ? new LargeSegmentContentResult.Failure("local_io", null, e)
+                    : new LargeSegmentContentResult.RetryableError("network", null, null, e);
         } catch (RuntimeException e) {
             return new LargeSegmentContentResult.RetryableError("network", null, null, e);
         }
+        retainTemporary = fileMode;
+        return success;
         }
         } finally {
             if (fileMode && !retainTemporary) {
+                if (success != null) {
+                    try {
+                        success.decompressingStream().close();
+                    } catch (IOException e) {
+                        LOG.debug("Unable to close a temporary large segment stream after download failure", e);
+                    }
+                }
                 deleteTemporaryDirectory(temporaryDirectory);
             }
         }
+    }
+
+    private static final class LocalContentException extends IOException {
+        private LocalContentException(Throwable cause) {
+            super(cause);
+        }
+    }
+
+    private static final class LocalInputStream extends FilterInputStream {
+        private LocalInputStream(InputStream input) {
+            super(input);
+        }
+
+        @Override
+        public int read() throws IOException {
+            try {
+                return super.read();
+            } catch (IOException e) {
+                throw new LocalContentException(e);
+            }
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            try {
+                return super.read(buffer, offset, length);
+            } catch (IOException e) {
+                throw new LocalContentException(e);
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                super.close();
+            } catch (IOException e) {
+                throw new LocalContentException(e);
+            }
+        }
+    }
+
+    private static final class LocalOutputStream extends FilterOutputStream {
+        private LocalOutputStream(OutputStream output) {
+            super(output);
+        }
+
+        @Override
+        public void write(int value) throws IOException {
+            try {
+                out.write(value);
+            } catch (IOException e) {
+                throw new LocalContentException(e);
+            }
+        }
+
+        @Override
+        public void write(byte[] buffer, int offset, int length) throws IOException {
+            try {
+                out.write(buffer, offset, length);
+            } catch (IOException e) {
+                throw new LocalContentException(e);
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                super.close();
+            } catch (IOException e) {
+                throw new LocalContentException(e);
+            }
+        }
+    }
+
+    static void createLocalDirectories(Path directory) throws LocalContentException {
+        try {
+            Files.createDirectories(directory);
+        } catch (IOException | SecurityException e) {
+            throw new LocalContentException(e);
+        }
+    }
+
+    static InputStream newLocalInput(Path file) throws LocalContentException {
+        try {
+            return new LocalInputStream(Files.newInputStream(file));
+        } catch (IOException | SecurityException e) {
+            throw new LocalContentException(e);
+        }
+    }
+
+    static OutputStream newLocalOutput(Path file) throws LocalContentException {
+        try {
+            return new LocalOutputStream(Files.newOutputStream(file));
+        } catch (IOException | SecurityException e) {
+            throw new LocalContentException(e);
+        }
+    }
+
+    static LargeSegmentContentResult.Failure localFailure(IOException error) {
+        return new LargeSegmentContentResult.Failure(isDiskFull(error) ? "disk_full" : "local_io", null, error);
+    }
+
+    static boolean isDiskFull(Throwable error) {
+        for (Throwable current = error; current != null; current = current.getCause()) {
+            String reason = current instanceof java.nio.file.FileSystemException
+                    ? ((java.nio.file.FileSystemException) current).getReason() : current.getMessage();
+            if (reason != null) {
+                String normalized = reason.toLowerCase(java.util.Locale.ROOT);
+                if (normalized.contains("enospc") || normalized.contains("no space")
+                        || normalized.contains("disk full")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static final class DeleteOnCloseInputStream extends FilterInputStream {

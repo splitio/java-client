@@ -434,14 +434,16 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         if (name == null) {
             return false;
         }
+        AtomicReference<Generation> slot = null;
         try {
             if (!ensureInitialized()) {
                 return false;
             }
+            slot = _segments.get(name);
             long downloadBytes = estimatedDownloadBytes(file);
             long estimatedBuiltBytes = downloadBytes;
             if (file.format == 2) {
-                AtomicReference<Generation> slot = _segments.get(name);
+                slot = _segments.get(name);
                 Generation current = slot == null ? null : slot.get();
                 if (current != null && current._path != null) {
                     estimatedBuiltBytes += Files.size(current._path);
@@ -449,21 +451,29 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             }
             DiskSpaceGuard.ensureAvailable(Files.getFileStore(_root.path()), downloadBytes,
                     estimatedBuiltBytes, _minFreeDiskBytes);
-            _diskSpaceDiagnostics.remove(name);
+            clearDiskSpaceDiagnostic(name, slot);
             return true;
         } catch (IOException | RuntimeException e) {
-            diskSpaceRejected(name, e);
+            diskSpaceRejected(name, slot, e);
             return false;
         }
     }
 
-    private void diskSpaceRejected(String name, Throwable error) {
-        if (name == null) {
+    private void clearDiskSpaceDiagnostic(String name, AtomicReference<Generation> slot) {
+        synchronized (_writerLock) {
+            if (slot != null && _segments.get(name) == slot) {
+                _diskSpaceDiagnostics.remove(name);
+            }
+        }
+    }
+
+    private void diskSpaceRejected(String name, AtomicReference<Generation> slot, Throwable error) {
+        if (name == null || slot == null) {
             return;
         }
         String cause = error.getClass().getSimpleName();
         synchronized (_writerLock) {
-            if (!_segments.containsKey(name)) {
+            if (_segments.get(name) != slot) {
                 return;
             }
             String previous = _diskSpaceDiagnostics.get(name);
@@ -492,7 +502,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             Files.createDirectories(temporary);
             return Files.createTempDirectory(temporary, "download-");
         } catch (SecurityException e) {
-            throw new IOException("temporary_downloads_unsupported", e);
+            throw new IOException("temporary_download_security", e);
         }
     }
 
