@@ -630,19 +630,21 @@ public final class LargeSegmentSynchronizer {
             if (!sqlite.hasDiskSpace(slot._name, file)) {
                 return new LargeSegmentContentResult.Failure("disk_full", null, new IOException("ENOSPC"));
             }
-            try {
-                Path directory = sqlite.createDownloadDirectory(slot._name);
-                return _contentClient.downloadToDirectory(file, cancelled, directory);
-            } catch (IOException e) {
-                if ("temporary_downloads_unsupported".equals(e.getMessage())) {
-                    return _contentClient.download(file, cancelled);
+            if (sqlite.supportsTemporaryDownloads()) {
+                try {
+                    Path directory = sqlite.createDownloadDirectory(slot._name);
+                    return _contentClient.downloadToDirectory(file, cancelled, directory);
+                } catch (IOException e) {
+                    if ("temporary_downloads_unsupported".equals(e.getMessage())) {
+                        return _contentClient.download(file, cancelled);
+                    }
+                    if ("temporary_download_security".equals(e.getMessage())) {
+                        return new LargeSegmentContentResult.Failure("local_io", null, e);
+                    }
+                    return new LargeSegmentContentResult.Failure("stream_error", null, e);
+                } catch (RuntimeException e) {
+                    return new LargeSegmentContentResult.Failure("stream_error", null, e);
                 }
-                if ("temporary_download_security".equals(e.getMessage())) {
-                    return new LargeSegmentContentResult.Failure("local_io", null, e);
-                }
-                return new LargeSegmentContentResult.Failure("stream_error", null, e);
-            } catch (RuntimeException e) {
-                return new LargeSegmentContentResult.Failure("stream_error", null, e);
             }
         }
         return _contentClient.download(file, cancelled);

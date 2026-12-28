@@ -493,6 +493,11 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     }
 
     @Override
+    public boolean supportsTemporaryDownloads() {
+        return true;
+    }
+
+    @Override
     public Path createDownloadDirectory(String name) throws IOException {
         if (!ensureInitialized()) {
             throw new IOException("storage_unavailable");

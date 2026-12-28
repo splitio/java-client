@@ -27,6 +27,10 @@ public interface SqliteArtifactStorage {
      *
      * @throws IOException if the temporary download directory cannot be created.
      */
+    default boolean supportsTemporaryDownloads() {
+        return false;
+    }
+
     default Path createDownloadDirectory(String name) throws IOException {
         throw new IOException("temporary_downloads_unsupported");
     }

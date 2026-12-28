@@ -279,8 +279,9 @@ public final class LargeSegmentContentClient {
                     } catch (IOException e) {
                         LOG.debug("Unable to close a temporary large segment stream after download failure", e);
                     }
+                } else {
+                    deleteTemporaryDirectory(temporaryDirectory);
                 }
-                deleteTemporaryDirectory(temporaryDirectory);
             }
         }
     }
