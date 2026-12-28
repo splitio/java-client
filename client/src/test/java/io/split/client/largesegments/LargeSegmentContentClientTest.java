@@ -30,6 +30,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Instant;
@@ -44,6 +46,46 @@ import java.util.zip.GZIPOutputStream;
 
 /** Tests verified content downloads, bounded buffering, retry metadata, and failure containment. */
 public class LargeSegmentContentClientTest {
+
+    /** Verifies temp-file downloads stream content and remove their directory when the stream closes. */
+    @Test
+    public void tempFileDownloadStreamsAndCleansUpOnClose() throws Exception {
+        byte[] content = bytes("a\nb\n");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(content)));
+            Path directory = Files.createTempDirectory("large-segment-content");
+            LargeSegmentContentResult.Success result = (LargeSegmentContentResult.Success) client(server, apache)
+                    .downloadToDirectory(file(server.url("/content").uri(), content, 0, hash(content)),
+                            () -> false, directory);
+
+            Assert.assertTrue(Files.exists(directory.resolve("content.bin")));
+            try (InputStream stream = result.decompressingStream()) {
+                Assert.assertArrayEquals(content, bytes(stream));
+            }
+            Assert.assertFalse(Files.exists(directory));
+            server.shutdown();
+        }
+    }
+
+    /** Verifies failed temp-file verification removes the temporary directory. */
+    @Test
+    public void tempFileFailureCleansUpDirectory() throws Exception {
+        byte[] content = bytes("content");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(content)));
+            LargeSegmentDefinitionV2.File file = file(server.url("/content").uri(), content, 0, hash(content));
+            file.hash = hash(bytes("different"));
+            Path directory = Files.createTempDirectory("large-segment-content-failure");
+
+            LargeSegmentContentResult result = client(server, apache).downloadToDirectory(file, () -> false, directory);
+
+            Assert.assertTrue(result instanceof LargeSegmentContentResult.Failure);
+            Assert.assertFalse(Files.exists(directory));
+            server.shutdown();
+        }
+    }
 
     /** Verifies gzip verification and consumption by the real in-memory storage. */
     @Test

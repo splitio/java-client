@@ -9,11 +9,15 @@ import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayInputStream;
 import java.io.EOFException;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.PushbackInputStream;
 import java.io.SequenceInputStream;
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
@@ -74,6 +78,23 @@ public final class LargeSegmentContentClient {
 
     /** Enforces declared sizes and content limits, returning cancellation callback failures as cancellation. */
     public LargeSegmentContentResult download(LargeSegmentDefinitionV2.File file, BooleanSupplier cancelled) {
+        return downloadInternal(file, cancelled, null);
+    }
+
+    /** Streams verified content into the supplied temporary directory instead of retaining it in memory. */
+    public LargeSegmentContentResult downloadToDirectory(LargeSegmentDefinitionV2.File file, BooleanSupplier cancelled,
+                                                         Path temporaryDirectory) {
+        if (temporaryDirectory == null) {
+            return new LargeSegmentContentResult.Failure("invalid_temp_directory", null, null);
+        }
+        return downloadInternal(file, cancelled, temporaryDirectory);
+    }
+
+    private LargeSegmentContentResult downloadInternal(LargeSegmentDefinitionV2.File file, BooleanSupplier cancelled,
+                                                       Path temporaryDirectory) {
+        boolean fileMode = temporaryDirectory != null;
+        boolean retainTemporary = false;
+        try {
         if (file == null) {
             return new LargeSegmentContentResult.Failure("invalid_url", null, null);
         }
@@ -101,16 +122,17 @@ public final class LargeSegmentContentClient {
             return new LargeSegmentContentResult.Failure(LargeSegmentDefinitionV2.DTO_MALFORMED, null, null);
         }
         boolean sizePresent = hasDeclaredSize(file);
-        if (sizePresent && (file.size < 0 || file.size > Integer.MAX_VALUE)) {
+        if (sizePresent && (file.size < 0 || (!fileMode && file.size > Integer.MAX_VALUE))) {
             return new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null);
         }
-        if (sizePresent && file.size > _maxContentBytes) {
+        if (!fileMode && sizePresent && file.size > _maxContentBytes) {
             return new LargeSegmentContentResult.CapacityExceeded(file.size, _maxContentBytes);
         }
         if (_httpClient == null) {
             return new LargeSegmentContentResult.Failure("http_client_missing", null, null);
         }
-        long sizeLimit = sizePresent ? file.size : _maxContentBytes;
+        long sizeLimit = sizePresent ? file.size : (fileMode ? Long.MAX_VALUE : _maxContentBytes);
+        {
         try (LargeSegmentHttpResponse response = _httpClient.get(target)) {
             if (response.statusCode() != HttpStatus.SC_OK) {
                 return new LargeSegmentContentResult.Failure(
@@ -118,45 +140,56 @@ public final class LargeSegmentContentClient {
             }
 
             MessageDigest digest = newSha256();
-            InputStream body = response.body();
+            Path contentFile = fileMode ? temporaryDirectory.resolve("content.bin") : null;
+            if (fileMode) {
+                Files.createDirectories(temporaryDirectory);
+            }
             List<byte[]> contentChunks = new ArrayList<>();
             byte[] gzipPrefix = new byte[2];
             int gzipPrefixSize = 0;
-            byte[] currentChunk = new byte[BUFFER_SIZE];
-            int currentChunkSize = 0;
             long actualSize = 0;
-            while (true) {
-                if (isCancelled(cancelled)) {
-                    return new LargeSegmentContentResult.Cancelled();
+            try (OutputStream output = fileMode ? Files.newOutputStream(contentFile) : null) {
+                InputStream body = response.body();
+                byte[] currentChunk = new byte[BUFFER_SIZE];
+                int currentChunkSize = 0;
+                while (true) {
+                    if (isCancelled(cancelled)) {
+                        return new LargeSegmentContentResult.Cancelled();
+                    }
+                    int read = body.read(currentChunk, currentChunkSize, BUFFER_SIZE - currentChunkSize);
+                    if (read < 0) {
+                        break;
+                    }
+                    actualSize += read;
+                    if (actualSize > sizeLimit) {
+                        return sizePresent
+                                ? new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null)
+                                : new LargeSegmentContentResult.CapacityExceeded(actualSize, _maxContentBytes);
+                    }
+                    if (read == 0) {
+                        continue;
+                    }
+                    if (gzipPrefixSize < gzipPrefix.length) {
+                        int prefixBytes = Math.min(gzipPrefix.length - gzipPrefixSize, read);
+                        System.arraycopy(currentChunk, currentChunkSize, gzipPrefix, gzipPrefixSize, prefixBytes);
+                        gzipPrefixSize += prefixBytes;
+                    }
+                    digest.update(currentChunk, currentChunkSize, read);
+                    if (fileMode) {
+                        output.write(currentChunk, currentChunkSize, read);
+                    }
+                    currentChunkSize += read;
+                    if (currentChunkSize == BUFFER_SIZE) {
+                        if (!fileMode) {
+                            contentChunks.add(currentChunk);
+                        }
+                        currentChunk = new byte[BUFFER_SIZE];
+                        currentChunkSize = 0;
+                    }
                 }
-                int read = body.read(currentChunk, currentChunkSize, BUFFER_SIZE - currentChunkSize);
-                if (read < 0) {
-                    break;
+                if (!fileMode && currentChunkSize > 0) {
+                    contentChunks.add(Arrays.copyOf(currentChunk, currentChunkSize));
                 }
-                actualSize += read;
-                if (actualSize > sizeLimit) {
-                    return sizePresent
-                            ? new LargeSegmentContentResult.Failure(SIZE_MISMATCH, null, null)
-                            : new LargeSegmentContentResult.CapacityExceeded(actualSize, _maxContentBytes);
-                }
-                if (read == 0) {
-                    continue;
-                }
-                if (gzipPrefixSize < gzipPrefix.length) {
-                    int prefixBytes = Math.min(gzipPrefix.length - gzipPrefixSize, read);
-                    System.arraycopy(currentChunk, currentChunkSize, gzipPrefix, gzipPrefixSize, prefixBytes);
-                    gzipPrefixSize += prefixBytes;
-                }
-                digest.update(currentChunk, currentChunkSize, read);
-                currentChunkSize += read;
-                if (currentChunkSize == BUFFER_SIZE) {
-                    contentChunks.add(currentChunk);
-                    currentChunk = new byte[BUFFER_SIZE];
-                    currentChunkSize = 0;
-                }
-            }
-            if (currentChunkSize > 0) {
-                contentChunks.add(Arrays.copyOf(currentChunk, currentChunkSize));
             }
 
             if (sizePresent && actualSize != file.size) {
@@ -177,10 +210,14 @@ public final class LargeSegmentContentClient {
             }
 
             try {
-                InputStream stream = newContentStream(contentChunks);
+                InputStream stream = fileMode ? Files.newInputStream(contentFile) : newContentStream(contentChunks);
                 if (file.compression == COMPRESSION_GZIP) {
-                    validateGzip(contentChunks);
-                    stream = new GZIPInputStream(newContentStream(contentChunks));
+                    validateGzip(fileMode ? Files.newInputStream(contentFile) : newContentStream(contentChunks));
+                    stream = new GZIPInputStream(stream);
+                }
+                if (fileMode) {
+                    stream = new DeleteOnCloseInputStream(stream, temporaryDirectory);
+                    retainTemporary = true;
                 }
                 return new LargeSegmentContentResult.Success(stream, contentChunks.size());
             } catch (EOFException e) {
@@ -198,6 +235,44 @@ public final class LargeSegmentContentClient {
             return new LargeSegmentContentResult.RetryableError("network", null, null, e);
         } catch (RuntimeException e) {
             return new LargeSegmentContentResult.RetryableError("network", null, null, e);
+        }
+        }
+        } finally {
+            if (fileMode && !retainTemporary) {
+                deleteTemporaryDirectory(temporaryDirectory);
+            }
+        }
+    }
+
+    private static final class DeleteOnCloseInputStream extends FilterInputStream {
+        private final Path _directory;
+
+        private DeleteOnCloseInputStream(InputStream input, Path directory) {
+            super(input);
+            _directory = directory;
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                super.close();
+            } finally {
+                deleteTemporaryDirectory(_directory);
+            }
+        }
+    }
+
+    private static void deleteTemporaryDirectory(Path directory) {
+        try (java.util.stream.Stream<Path> paths = Files.walk(directory)) {
+            paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException e) {
+                    LOG.warn("Unable to delete temporary large-segment content ({})", e.getClass().getSimpleName());
+                }
+            });
+        } catch (IOException e) {
+            LOG.warn("Unable to inspect temporary large-segment content ({})", e.getClass().getSimpleName());
         }
     }
 
@@ -228,8 +303,8 @@ public final class LargeSegmentContentClient {
         return !(file instanceof LargeSegmentContentFile) || ((LargeSegmentContentFile) file).sizePresent();
     }
 
-    private static void validateGzip(List<byte[]> contentChunks) throws IOException {
-        try (PushbackInputStream input = new PushbackInputStream(newContentStream(contentChunks), BUFFER_SIZE)) {
+    private static void validateGzip(InputStream source) throws IOException {
+        try (PushbackInputStream input = new PushbackInputStream(source, BUFFER_SIZE)) {
             boolean memberRead = false;
             while (true) {
                 int first = input.read();

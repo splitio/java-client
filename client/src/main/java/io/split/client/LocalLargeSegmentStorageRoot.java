@@ -31,6 +31,7 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
     private static final String LOCK = "LOCK";
     private static final String STATE = "state.json";
     private static final String SEGMENTS = "segments";
+    private static final String TEMPORARY = "tmp";
     private static final int MAX_STATE_SEGMENTS = 10000;
     private static final Logger LOG = LoggerFactory.getLogger(LocalLargeSegmentStorageRoot.class);
 
@@ -135,7 +136,7 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
                     continue;
                 }
                 if ((hasLayout && (STATE.equals(name) || (STATE + ".tmp").equals(name)
-                        || (LAYOUT + ".tmp").equals(name) || SEGMENTS.equals(name)))
+                        || (LAYOUT + ".tmp").equals(name) || SEGMENTS.equals(name) || TEMPORARY.equals(name)))
                         || (!hasLayout && (LAYOUT + ".tmp").equals(name))) {
                     continue;
                 }
@@ -191,6 +192,7 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
 
     private void resetStorage() throws IOException {
         wipeSegments();
+        wipeTemporary();
         Files.deleteIfExists(_root.resolve(STATE));
         Files.deleteIfExists(_root.resolve(STATE + ".tmp"));
     }
@@ -237,6 +239,19 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
         if (Files.exists(segments)) {
             List<Path> paths = new ArrayList<>();
             try (java.util.stream.Stream<Path> stream = Files.walk(segments)) {
+                stream.sorted(Comparator.reverseOrder()).forEach(paths::add);
+            }
+            for (Path path : paths) {
+                Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    private void wipeTemporary() throws IOException {
+        Path temporary = _root.resolve(TEMPORARY);
+        if (Files.exists(temporary)) {
+            List<Path> paths = new ArrayList<>();
+            try (java.util.stream.Stream<Path> stream = Files.walk(temporary)) {
                 stream.sorted(Comparator.reverseOrder()).forEach(paths::add);
             }
             for (Path path : paths) {

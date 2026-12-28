@@ -502,6 +502,42 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertEquals(1, result.changeNumber());
     }
 
+    /** Verifies an fsync failure leaves the previous generation and root metadata intact. */
+    @Test
+    public void fsyncFailureKeepsPreviousGeneration() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        Path previous = onlyDatabase();
+        replaceStorage(hooks(true, false));
+
+        LargeSegmentProducerStorage.ApplyResult result = _storage.applySnapshot(_storage.commitToken("segment"),
+                "segment", 1, 2, 1, stream("b\n"));
+
+        Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Error);
+        Assert.assertTrue(Files.exists(previous));
+        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+        Assert.assertEquals(previous, onlyDatabase());
+        assertTemporaryDirectoryEmpty();
+    }
+
+    /** Verifies a rename failure leaves the previous generation and root metadata intact. */
+    @Test
+    public void renameFailureKeepsPreviousGeneration() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        Path previous = onlyDatabase();
+        replaceStorage(hooks(false, true));
+
+        LargeSegmentProducerStorage.ApplyResult result = _storage.applySnapshot(_storage.commitToken("segment"),
+                "segment", 1, 2, 1, stream("b\n"));
+
+        Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Error);
+        Assert.assertTrue(Files.exists(previous));
+        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+        Assert.assertEquals(previous, onlyDatabase());
+        assertTemporaryDirectoryEmpty();
+    }
+
     /** Verifies stream close failures cannot delete a newly committed or previous live generation. */
     @Test
     public void closeFailureDoesNotDeleteLiveGeneration() throws Exception {
@@ -742,6 +778,7 @@ public class SqliteLargeSegmentStorageTest {
             throw new AssertionError(((LargeSegmentProducerStorage.Invalid) result).reason());
         }
         Assert.assertTrue(String.valueOf(result), result instanceof LargeSegmentProducerStorage.Committed);
+        assertTemporaryDirectoryEmpty();
     }
 
     private static int countLines(String input) {
@@ -781,6 +818,44 @@ public class SqliteLargeSegmentStorageTest {
     private static void assertInvalid(LargeSegmentProducerStorage.ApplyResult result, String reason) {
         Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Invalid);
         Assert.assertEquals(reason, ((LargeSegmentProducerStorage.Invalid) result).reason());
+    }
+
+    private void replaceStorage(SqliteLargeSegmentStorage.WriteHooks hooks) throws Exception {
+        _storage.close();
+        TokenSource tokens = Mockito.mock(TokenSource.class);
+        Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null, "env-one"));
+        _storage = new SqliteLargeSegmentStorage(() -> _root, tokens, CLOCK, LargeSegmentsConfig.Verification.QUICK,
+                10, true, LargeSegmentsConfig.DEFAULT_MIN_FREE_DISK_BYTES, hooks);
+    }
+
+    private static SqliteLargeSegmentStorage.WriteHooks hooks(boolean failFsync, boolean failRename) {
+        return new SqliteLargeSegmentStorage.WriteHooks() {
+            @Override
+            public void beforeFsync(Path temporaryDirectory) throws IOException {
+                if (failFsync) {
+                    throw new IOException("injected fsync failure");
+                }
+            }
+
+            @Override
+            public void beforeRename(Path temporaryDirectory, Path finalDirectory) throws IOException {
+                if (failRename) {
+                    throw new IOException("injected rename failure");
+                }
+            }
+        };
+    }
+
+    private void assertTemporaryDirectoryEmpty() {
+        Path temporary = _root.path().resolve("tmp");
+        if (!Files.exists(temporary)) {
+            return;
+        }
+        try (java.util.stream.Stream<Path> entries = Files.list(temporary)) {
+            Assert.assertFalse(entries.findAny().isPresent());
+        } catch (IOException e) {
+            throw new AssertionError(e);
+        }
     }
 
     private static InputStream failingClose(InputStream input) {

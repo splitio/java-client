@@ -1,6 +1,7 @@
 package io.split.client;
 
 import io.split.auth.Grant;
+import io.split.client.dtos.LargeSegmentDefinitionV2;
 import io.split.client.largesegments.SqliteArtifactStorage;
 import io.split.auth.TokenSource;
 import io.split.storages.LargeSegmentConsumerStorage;
@@ -16,7 +17,9 @@ import java.io.InputStream;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.sql.Connection;
@@ -64,6 +67,8 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private final LargeSegmentsConfig.Verification _verification;
     private final int _fullCheckInterval;
     private final boolean _preferSqliteArtifact;
+    private final long _minFreeDiskBytes;
+    private final WriteHooks _writeHooks;
     private final ConcurrentHashMap<String, AtomicReference<Generation>> _segments = new ConcurrentHashMap<>();
     private final Set<String> _capacityLogSuppressions = ConcurrentHashMap.newKeySet();
     private final List<Generation> _pendingRetirements = new ArrayList<>();
@@ -82,14 +87,38 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         this(rootSupplier, tokens, Clock.systemUTC(), verification, fullCheckInterval, preferSqliteArtifact);
     }
 
+    SqliteLargeSegmentStorage(Supplier<LocalLargeSegmentStorageRoot> rootSupplier, TokenSource tokens,
+                              LargeSegmentsConfig.Verification verification, int fullCheckInterval,
+                              boolean preferSqliteArtifact, long minFreeDiskBytes) {
+        this(rootSupplier, tokens, Clock.systemUTC(), verification, fullCheckInterval, preferSqliteArtifact,
+                minFreeDiskBytes);
+    }
+
     SqliteLargeSegmentStorage(Supplier<LocalLargeSegmentStorageRoot> rootSupplier, TokenSource tokens, Clock clock,
-                              LargeSegmentsConfig.Verification verification, int fullCheckInterval, boolean preferSqliteArtifact) {
+                              LargeSegmentsConfig.Verification verification, int fullCheckInterval,
+                              boolean preferSqliteArtifact) {
+        this(rootSupplier, tokens, clock, verification, fullCheckInterval, preferSqliteArtifact,
+                LargeSegmentsConfig.DEFAULT_MIN_FREE_DISK_BYTES);
+    }
+
+    SqliteLargeSegmentStorage(Supplier<LocalLargeSegmentStorageRoot> rootSupplier, TokenSource tokens, Clock clock,
+                              LargeSegmentsConfig.Verification verification, int fullCheckInterval,
+                              boolean preferSqliteArtifact, long minFreeDiskBytes) {
+        this(rootSupplier, tokens, clock, verification, fullCheckInterval, preferSqliteArtifact, minFreeDiskBytes,
+                WriteHooks.NONE);
+    }
+
+    SqliteLargeSegmentStorage(Supplier<LocalLargeSegmentStorageRoot> rootSupplier, TokenSource tokens, Clock clock,
+                              LargeSegmentsConfig.Verification verification, int fullCheckInterval,
+                              boolean preferSqliteArtifact, long minFreeDiskBytes, WriteHooks writeHooks) {
         _rootSupplier = rootSupplier;
         _tokens = tokens;
         _clock = clock;
         _verification = verification;
         _fullCheckInterval = fullCheckInterval;
         _preferSqliteArtifact = preferSqliteArtifact;
+        _minFreeDiskBytes = minFreeDiskBytes;
+        _writeHooks = writeHooks;
     }
 
     @Override
@@ -198,8 +227,9 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             closeQuietly(name, stream);
             return new StaleCommit();
         }
-        Path directory = nextGenerationDirectory(name, targetCn);
+        Path directory = null;
         try {
+            directory = nextGenerationDirectory(name, targetCn);
             try (InputStream input = stream) {
                 buildSnapshot(directory, input, k);
             }
@@ -229,9 +259,11 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             closeQuietly(name, stream);
             return new StaleCommit();
         }
-        Path directory = nextGenerationDirectory(name, targetCn);
-        Path file = directory.resolve("keys.sqlite");
+        Path directory = null;
+        Path file;
         try {
+            directory = nextGenerationDirectory(name, targetCn);
+            file = directory.resolve("keys.sqlite");
             try (InputStream input = stream) {
                 Files.createDirectories(directory);
                 Files.copy(input, file, StandardCopyOption.REPLACE_EXISTING);
@@ -308,11 +340,11 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 return new StaleCommit();
             }
             Generation previous = start._generation;
-            start._slot.set(Generation.empty(cn));
-            if (!persistState()) {
-                start._slot.set(previous);
+            Generation next = Generation.empty(cn);
+            if (!persistState(name, next)) {
                 return new Error("state_error", null);
             }
+            start._slot.set(next);
             retire(previous);
             retirePending();
             return new Committed(cn, 0);
@@ -325,12 +357,12 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             return;
         }
         synchronized (_writerLock) {
-            AtomicReference<Generation> removed = _segments.remove(name);
+            AtomicReference<Generation> removed = _segments.get(name);
             if (removed != null) {
-                if (!persistState()) {
-                    _segments.put(name, removed);
+                if (!persistState(name, null)) {
                     return;
                 }
+                _segments.remove(name, removed);
                 retire(removed.get());
                 retirePending();
                 if (_segments.size() < MAX_SEGMENTS) {
@@ -364,12 +396,14 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 }
                 return true;
             }
-            slot.set(new Generation(State.CORRUPT, cn, null, 0, previous == null ? 0 : previous._build,
-                    previous == null ? ENGINE_VERSION : previous._engineVersion));
-            if (persistState()) {
+            Generation corrupt = new Generation(State.CORRUPT, cn, null, 0, previous == null ? 0 : previous._build,
+                    previous == null ? ENGINE_VERSION : previous._engineVersion);
+            if (persistState(name, null)) {
+                slot.set(corrupt);
                 retire(previous);
                 retirePending();
             } else {
+                slot.set(corrupt);
                 _pendingRetirements.add(previous);
             }
             return true;
@@ -389,6 +423,40 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     public boolean isCapacityExceeded(CommitToken token, String name) {
         return token == null && name != null && _initialized && !_closed
                 && _segments.size() >= MAX_SEGMENTS && !_segments.containsKey(name);
+    }
+
+    @Override
+    public boolean hasDiskSpace(String name, LargeSegmentDefinitionV2.File file) {
+        try {
+            if (!ensureInitialized()) {
+                return false;
+            }
+            long downloadBytes = Math.max(0, file.size);
+            long estimatedBuiltBytes = downloadBytes;
+            if (file.format == 2) {
+                AtomicReference<Generation> slot = _segments.get(name);
+                Generation current = slot == null ? null : slot.get();
+                if (current != null && current._path != null) {
+                    estimatedBuiltBytes += Files.size(current._path);
+                }
+            }
+            DiskSpaceGuard.ensureAvailable(Files.getFileStore(_root.path()), downloadBytes,
+                    estimatedBuiltBytes, _minFreeDiskBytes);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            initializationFailed("disk_space", e);
+            return false;
+        }
+    }
+
+    @Override
+    public Path createDownloadDirectory(String name) throws IOException {
+        if (!ensureInitialized()) {
+            throw new IOException("storage_unavailable");
+        }
+        Path temporary = _root.path().resolve("tmp");
+        Files.createDirectories(temporary);
+        return Files.createTempDirectory(temporary, "download-");
     }
 
     @Override
@@ -422,6 +490,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                     return false;
                 }
                 loadState();
+                deleteRecursively(_root.path().resolve("tmp"));
                 _lastInitializationDiagnostic = null;
                 _initialized = true;
                 return true;
@@ -509,25 +578,44 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 && changeNumber(start._generation) == expectedStartCn;
     }
 
-    private ApplyResult commit(BuildStart start, long expectedStartCn, Path directory, long targetCn, int keys) {
+    private ApplyResult commit(BuildStart start, long expectedStartCn, Path temporaryDirectory, long targetCn, int keys) {
+        Path finalDirectory = null;
+        boolean moved = false;
         synchronized (_writerLock) {
             if (!canCommit(start._name, start, expectedStartCn)) {
-                deleteRecursively(directory);
+                deleteRecursively(temporaryDirectory);
                 return new StaleCommit();
             }
             Generation previous = start._generation;
-            long build = buildFromDirectory(directory);
-            start._slot.set(new Generation(State.VALID, targetCn, directory.resolve("keys.sqlite"), keys, build,
-                    ENGINE_VERSION));
-            if (!persistState()) {
-                start._slot.set(previous);
-                deleteRecursively(directory);
-                return new Error("state_error", null);
+            try {
+                long build = buildFromDirectory(temporaryDirectory);
+                _writeHooks.beforeFsync(temporaryDirectory);
+                forceFile(temporaryDirectory.resolve("keys.sqlite"));
+                forceDirectory(temporaryDirectory);
+                finalDirectory = generationDirectory(start._name, targetCn, build);
+                Files.createDirectories(finalDirectory.getParent());
+                _writeHooks.beforeRename(temporaryDirectory, finalDirectory);
+                moveWithRetry(temporaryDirectory, finalDirectory);
+                moved = true;
+                forceDirectory(finalDirectory.getParent());
+                Generation next = new Generation(State.VALID, targetCn, finalDirectory.resolve("keys.sqlite"),
+                        keys, build, ENGINE_VERSION);
+                if (!persistState(start._name, next)) {
+                    deleteRecursively(finalDirectory);
+                    return new Error("state_error", null);
+                }
+                start._slot.set(next);
+                retire(previous);
+                retirePending();
+                _completedBuilds.incrementAndGet();
+                return new Committed(targetCn, keys);
+            } catch (IOException | RuntimeException e) {
+                deleteRecursively(temporaryDirectory);
+                if (moved) {
+                    deleteRecursively(finalDirectory);
+                }
+                return new Error(STREAM_ERROR, e);
             }
-            retire(previous);
-            retirePending();
-            _completedBuilds.incrementAndGet();
-            return new Committed(targetCn, keys);
         }
     }
 
@@ -537,8 +625,46 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
 
     private long buildFromDirectory(Path directory) {
         String name = directory.getFileName().toString();
-        int separator = name.lastIndexOf('-');
-        return Long.parseLong(name.substring(separator + 1));
+        int first = name.indexOf('-');
+        int second = name.indexOf('-', first + 1);
+        return Long.parseLong(name.substring(first + 1, second));
+    }
+
+    private static void forceFile(Path file) throws IOException {
+        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ)) {
+            channel.force(true);
+        }
+    }
+
+    private static void forceDirectory(Path directory) throws IOException {
+        try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+            channel.force(true);
+        } catch (IOException ignored) {
+            // Some platforms do not support opening a directory for fsync.
+        }
+    }
+
+    private static void moveWithRetry(Path source, Path target) throws IOException {
+        for (int attempt = 0; attempt < 5; attempt++) {
+            try {
+                Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+                return;
+            } catch (java.nio.file.AccessDeniedException e) {
+                if (attempt == 4) {
+                    throw e;
+                }
+                sleep(50);
+            }
+        }
+    }
+
+    private static void sleep(long millis) throws IOException {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException(e);
+        }
     }
 
     private void buildSnapshot(Path directory, InputStream input, long expectedKeys)
@@ -678,9 +804,11 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 || (_completedBuilds.get() + 1) % _fullCheckInterval == 0;
     }
 
-    private Path nextGenerationDirectory(String name, long targetCn) {
+    private Path nextGenerationDirectory(String name, long targetCn) throws IOException {
         long build = _buildCounter.incrementAndGet();
-        return generationDirectory(name, targetCn, build);
+        Path temporary = _root.path().resolve("tmp");
+        Files.createDirectories(temporary);
+        return Files.createTempDirectory(temporary, targetCn + "-" + build + "-");
     }
 
     private Path generationDirectory(String name, long cn, long build) {
@@ -729,9 +857,16 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     }
 
     private boolean persistState() {
+        return persistState(null, null);
+    }
+
+    private boolean persistState(String changedName, Generation next) {
         Map<String, LocalLargeSegmentStorageRoot.SegmentState> segments = new HashMap<>();
         String timestamp = Instant.now(_clock).toString();
         for (Map.Entry<String, AtomicReference<Generation>> entry : _segments.entrySet()) {
+            if (entry.getKey().equals(changedName)) {
+                continue;
+            }
             Generation generation = entry.getValue().get();
             if (generation == null || generation._state == State.CORRUPT) {
                 continue;
@@ -740,6 +875,12 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                     ENGINE, generation._engineVersion, generation._build);
             segments.put(entry.getKey(), new LocalLargeSegmentStorageRoot.SegmentState(
                     generation._cn, generation._keyCount, store, timestamp, timestamp));
+        }
+        if (changedName != null && next != null) {
+            LocalLargeSegmentStorageRoot.StoreState store = new LocalLargeSegmentStorageRoot.StoreState(
+                    ENGINE, next._engineVersion, next._build);
+            segments.put(changedName, new LocalLargeSegmentStorageRoot.SegmentState(
+                    next._cn, next._keyCount, store, timestamp, timestamp));
         }
         try {
             _root.writeState(new LocalLargeSegmentStorageRoot.State(++_stateSeq, timestamp, segments), _clock);
@@ -959,7 +1100,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         try (java.util.stream.Stream<Path> stream = Files.walk(directory)) {
             stream.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
                 try {
-                    Files.deleteIfExists(path);
+                    deleteWithRetry(path);
                 } catch (IOException e) {
                     cleanupFailure.compareAndSet(null, e);
                 }
@@ -971,6 +1112,34 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             LOG.warn("Unable to fully delete SQLite generation directory {} ({})", directory.getFileName(),
                     cleanupFailure.get().getClass().getSimpleName());
         }
+    }
+
+    private static void deleteWithRetry(Path path) throws IOException {
+        for (int attempt = 0; attempt < 5; attempt++) {
+            try {
+                Files.deleteIfExists(path);
+                return;
+            } catch (java.nio.file.AccessDeniedException e) {
+                if (attempt == 4) {
+                    throw e;
+                }
+                sleep(50);
+            }
+        }
+    }
+
+    interface WriteHooks {
+        WriteHooks NONE = new WriteHooks() {
+            @Override
+            public void beforeFsync(Path temporaryDirectory) { }
+
+            @Override
+            public void beforeRename(Path temporaryDirectory, Path finalDirectory) { }
+        };
+
+        void beforeFsync(Path temporaryDirectory) throws IOException;
+
+        void beforeRename(Path temporaryDirectory, Path finalDirectory) throws IOException;
     }
 
     private static final class SqliteCommitToken implements CommitToken {

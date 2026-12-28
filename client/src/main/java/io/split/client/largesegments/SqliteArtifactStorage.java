@@ -1,8 +1,11 @@
 package io.split.client.largesegments;
 
 import io.split.storages.LargeSegmentProducerStorage;
+import io.split.client.dtos.LargeSegmentDefinitionV2;
 
+import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Path;
 
 /** Internal SQLite artifact capabilities used by the large-segment coordinator. */
 public interface SqliteArtifactStorage {
@@ -12,6 +15,16 @@ public interface SqliteArtifactStorage {
     /** Returns whether token creation was rejected because the bounded SQLite slot table is full. */
     default boolean isCapacityExceeded(LargeSegmentProducerStorage.CommitToken token, String name) {
         return false;
+    }
+
+    /** Returns whether a download and its estimated built generation fit within the disk-space policy. */
+    default boolean hasDiskSpace(String name, LargeSegmentDefinitionV2.File file) {
+        return true;
+    }
+
+    /** Creates a temporary download directory owned by the SQLite storage root. */
+    default Path createDownloadDirectory(String name) throws IOException {
+        throw new UnsupportedOperationException("Temporary downloads are not supported");
     }
 
     /** Validates and adopts a downloaded SQLite artifact, or returns Invalid for text-snapshot fallback. */

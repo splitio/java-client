@@ -26,6 +26,8 @@ public final class LargeSegmentsConfig {
     public static final Verification DEFAULT_VERIFICATION = Verification.QUICK;
     /** Default number of SQLite builds between full integrity checks. */
     public static final int DEFAULT_FULL_CHECK_INTERVAL = 10;
+    /** Default minimum free disk space reserved after a download and build (64 MiB). */
+    public static final long DEFAULT_MIN_FREE_DISK_BYTES = 64L * 1024 * 1024;
     /** Default preference for SQLite snapshot artifacts. */
     public static final boolean DEFAULT_PREFER_SQLITE_ARTIFACT = true;
 
@@ -46,10 +48,11 @@ public final class LargeSegmentsConfig {
     private final Verification _verification;
     private final int _fullCheckInterval;
     private final boolean _preferSqliteArtifact;
+    private final long _minFreeDiskBytes;
 
     private LargeSegmentsConfig(boolean enabled, String engine, String storagePath, long memoryMaxKeys,
                                 int maxConcurrentSyncs, int maxConcurrentFetches, Verification verification,
-                                int fullCheckInterval, boolean preferSqliteArtifact) {
+                                int fullCheckInterval, boolean preferSqliteArtifact, long minFreeDiskBytes) {
         _enabled = enabled;
         _engine = engine;
         _storagePath = storagePath;
@@ -59,6 +62,7 @@ public final class LargeSegmentsConfig {
         _verification = verification;
         _fullCheckInterval = fullCheckInterval;
         _preferSqliteArtifact = preferSqliteArtifact;
+        _minFreeDiskBytes = minFreeDiskBytes;
     }
 
     public boolean enabled() {
@@ -104,6 +108,11 @@ public final class LargeSegmentsConfig {
         return _preferSqliteArtifact;
     }
 
+    /** Returns the minimum free disk space reserved after a download and build. */
+    public long minFreeDiskBytes() {
+        return _minFreeDiskBytes;
+    }
+
     public static Builder builder() {
         return new Builder();
     }
@@ -119,6 +128,8 @@ public final class LargeSegmentsConfig {
         private int _fullCheckInterval = DEFAULT_FULL_CHECK_INTERVAL;
         private boolean _fullCheckIntervalWarningIssued;
         private boolean _preferSqliteArtifact = DEFAULT_PREFER_SQLITE_ARTIFACT;
+        private long _minFreeDiskBytes = DEFAULT_MIN_FREE_DISK_BYTES;
+        private boolean _minFreeDiskBytesWarningIssued;
 
         /**
          * Enables or disables large segments support. Default is true.
@@ -195,6 +206,12 @@ public final class LargeSegmentsConfig {
             return this;
         }
 
+        /** Sets the minimum free disk space to preserve. Negative values use the default with a warning. */
+        public Builder minFreeDiskBytes(long minFreeDiskBytes) {
+            _minFreeDiskBytes = minFreeDiskBytes;
+            return this;
+        }
+
         public LargeSegmentsConfig build() {
             if (_engine != null && !ENGINE_MEMORY.equals(_engine) && !ENGINE_SQLITE.equals(_engine)) {
                 throw new IllegalArgumentException("largeSegments engine must be unset, \"" + ENGINE_MEMORY
@@ -214,9 +231,17 @@ public final class LargeSegmentsConfig {
                 }
                 _fullCheckInterval = DEFAULT_FULL_CHECK_INTERVAL;
             }
+            if (_minFreeDiskBytes < 0) {
+                if (!_minFreeDiskBytesWarningIssued) {
+                    LOG.warn("largeSegments minFreeDiskBytes must not be negative; using default {}",
+                            DEFAULT_MIN_FREE_DISK_BYTES);
+                    _minFreeDiskBytesWarningIssued = true;
+                }
+                _minFreeDiskBytes = DEFAULT_MIN_FREE_DISK_BYTES;
+            }
             return new LargeSegmentsConfig(_enabled, _engine, _storagePath, _memoryMaxKeys,
                     _maxConcurrentSyncs, _maxConcurrentFetches, _verification, _fullCheckInterval,
-                    _preferSqliteArtifact);
+                    _preferSqliteArtifact, _minFreeDiskBytes);
         }
     }
 }

@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -86,8 +87,26 @@ public final class LargeSegmentSynchronizer {
                              long pollingIntervalMs,
                              ThreadFactory threadFactory,
                              LongUnaryOperator jitter) {
-        this(storage, rfdClient, contentClient == null ? null : contentClient::download, httpClient,
+        this(storage, rfdClient, contentDownloader(contentClient), httpClient,
                 maxConcurrentSyncs, maxConcurrentFetches, pollingIntervalMs, threadFactory, jitter);
+    }
+
+    private static ContentDownloader contentDownloader(LargeSegmentContentClient client) {
+        if (client == null) {
+            return null;
+        }
+        return new ContentDownloader() {
+            @Override
+            public LargeSegmentContentResult download(LargeSegmentDefinitionV2.File file, BooleanSupplier cancelled) {
+                return client.download(file, cancelled);
+            }
+
+            @Override
+            public LargeSegmentContentResult downloadToDirectory(LargeSegmentDefinitionV2.File file,
+                                                                  BooleanSupplier cancelled, Path directory) {
+                return client.downloadToDirectory(file, cancelled, directory);
+            }
+        };
     }
 
     LargeSegmentSynchronizer(LargeSegmentProducerStorage storage,
@@ -603,6 +622,24 @@ public final class LargeSegmentSynchronizer {
         return null;
     }
 
+    private LargeSegmentContentResult downloadContent(Slot slot, RunState state,
+                                                       LargeSegmentDefinitionV2.File file) {
+        BooleanSupplier cancelled = () -> !isRunCurrent(slot, state._generation);
+        if (_storage instanceof SqliteArtifactStorage) {
+            SqliteArtifactStorage sqlite = (SqliteArtifactStorage) _storage;
+            if (!sqlite.hasDiskSpace(slot._name, file)) {
+                return new LargeSegmentContentResult.Failure("disk_full", null, new IOException("ENOSPC"));
+            }
+            try {
+                Path directory = sqlite.createDownloadDirectory(slot._name);
+                return _contentClient.downloadToDirectory(file, cancelled, directory);
+            } catch (IOException | RuntimeException e) {
+                return new LargeSegmentContentResult.Failure("stream_error", null, e);
+            }
+        }
+        return _contentClient.download(file, cancelled);
+    }
+
     private Outcome downloadAndApplySnapshot(Slot slot, RunState state, LargeSegmentDefinitionV2 definition) {
         Outcome capacity = sqlitePreflightOutcome(state, slot._name);
         if (capacity != null) {
@@ -615,8 +652,7 @@ public final class LargeSegmentSynchronizer {
                 if (candidate == null || candidate.format != 3) {
                     continue;
                 }
-                LargeSegmentContentResult result = _contentClient.download(candidate,
-                        () -> !isRunCurrent(slot, state._generation));
+                LargeSegmentContentResult result = downloadContent(slot, state, candidate);
                 String fallbackReason = contentDiagnostics(result);
                 if (result instanceof LargeSegmentContentResult.Success) {
                     InputStream stream = ((LargeSegmentContentResult.Success) result).decompressingStream();
@@ -652,8 +688,7 @@ public final class LargeSegmentSynchronizer {
         if (!admitted || !isRunCurrent(slot, state._generation)) {
             return Outcome.success();
         }
-        LargeSegmentContentResult result = _contentClient.download(snapshot,
-                () -> !isRunCurrent(slot, state._generation));
+        LargeSegmentContentResult result = downloadContent(slot, state, snapshot);
         if (result instanceof LargeSegmentContentResult.Success) {
             InputStream stream = ((LargeSegmentContentResult.Success) result).decompressingStream();
             if (!isRunCurrent(slot, state._generation)) {
@@ -675,8 +710,7 @@ public final class LargeSegmentSynchronizer {
                 if (!isRunCurrent(slot, state._generation)) {
                     return Outcome.success();
                 }
-                LargeSegmentContentResult result = _contentClient.download(file,
-                        () -> !isRunCurrent(slot, state._generation));
+                LargeSegmentContentResult result = downloadContent(slot, state, file);
                 if (!(result instanceof LargeSegmentContentResult.Success)) {
                     return fromContentResult(slot, result, false);
                 }
@@ -1028,6 +1062,11 @@ public final class LargeSegmentSynchronizer {
     @FunctionalInterface
     interface ContentDownloader {
         LargeSegmentContentResult download(LargeSegmentDefinitionV2.File file, BooleanSupplier cancelled);
+
+        default LargeSegmentContentResult downloadToDirectory(LargeSegmentDefinitionV2.File file,
+                                                              BooleanSupplier cancelled, Path directory) {
+            return download(file, cancelled);
+        }
     }
 
     private enum OutcomeKind {

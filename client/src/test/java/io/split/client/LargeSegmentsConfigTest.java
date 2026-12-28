@@ -19,6 +19,7 @@ public class LargeSegmentsConfigTest {
         Assert.assertEquals(LargeSegmentsConfig.Verification.QUICK, config.verification());
         Assert.assertEquals(10, config.fullCheckInterval());
         Assert.assertTrue(config.preferSqliteArtifact());
+        Assert.assertEquals(LargeSegmentsConfig.DEFAULT_MIN_FREE_DISK_BYTES, config.minFreeDiskBytes());
     }
 
     // CFG-002
@@ -33,6 +34,7 @@ public class LargeSegmentsConfigTest {
                 .maxConcurrentFetches(7)
                 .verification(LargeSegmentsConfig.Verification.FULL)
                 .fullCheckInterval(2)
+                .minFreeDiskBytes(1024)
                 .preferSqliteArtifact(false)
                 .build();
 
@@ -44,6 +46,7 @@ public class LargeSegmentsConfigTest {
         Assert.assertEquals(7, config.maxConcurrentFetches());
         Assert.assertEquals(LargeSegmentsConfig.Verification.FULL, config.verification());
         Assert.assertEquals(2, config.fullCheckInterval());
+        Assert.assertEquals(1024, config.minFreeDiskBytes());
         Assert.assertFalse(config.preferSqliteArtifact());
     }
 
@@ -87,6 +90,8 @@ public class LargeSegmentsConfigTest {
                 repeated.build().fullCheckInterval());
         Assert.assertEquals(LargeSegmentsConfig.DEFAULT_FULL_CHECK_INTERVAL,
                 LargeSegmentsConfig.builder().fullCheckInterval(-1).build().fullCheckInterval());
+        Assert.assertEquals(LargeSegmentsConfig.DEFAULT_MIN_FREE_DISK_BYTES,
+                LargeSegmentsConfig.builder().minFreeDiskBytes(-1).build().minFreeDiskBytes());
     }
 
     // CFG-004: an unset engine is valid and is never replaced by memory.
