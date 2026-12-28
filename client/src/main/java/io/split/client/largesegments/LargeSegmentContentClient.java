@@ -211,15 +211,26 @@ public final class LargeSegmentContentClient {
 
             try {
                 InputStream stream = fileMode ? Files.newInputStream(contentFile) : newContentStream(contentChunks);
-                if (file.compression == COMPRESSION_GZIP) {
-                    validateGzip(fileMode ? Files.newInputStream(contentFile) : newContentStream(contentChunks));
-                    stream = new GZIPInputStream(stream);
+                try {
+                    if (file.compression == COMPRESSION_GZIP) {
+                        validateGzip(fileMode ? Files.newInputStream(contentFile) : newContentStream(contentChunks));
+                        stream = new GZIPInputStream(stream);
+                    }
+                    if (fileMode) {
+                        stream = new DeleteOnCloseInputStream(stream, temporaryDirectory);
+                        retainTemporary = true;
+                    }
+                    return new LargeSegmentContentResult.Success(stream, contentChunks.size());
+                } catch (IOException | RuntimeException e) {
+                    if (fileMode) {
+                        try {
+                            stream.close();
+                        } catch (IOException closeFailure) {
+                            e.addSuppressed(closeFailure);
+                        }
+                    }
+                    throw e;
                 }
-                if (fileMode) {
-                    stream = new DeleteOnCloseInputStream(stream, temporaryDirectory);
-                    retainTemporary = true;
-                }
-                return new LargeSegmentContentResult.Success(stream, contentChunks.size());
             } catch (EOFException e) {
                 return new LargeSegmentContentResult.RetryableError("network", null, null, e);
             } catch (IOException e) {

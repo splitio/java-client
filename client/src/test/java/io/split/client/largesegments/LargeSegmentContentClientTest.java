@@ -68,6 +68,26 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies gzip content is streamed and validated in temp-file mode. */
+    @Test
+    public void tempFileGzipDownloadIsVerified() throws Exception {
+        byte[] gzip = gzip("a\nb\n");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(new Buffer().write(gzip)));
+            Path directory = Files.createTempDirectory("large-segment-gzip");
+            LargeSegmentContentResult.Success result = (LargeSegmentContentResult.Success) client(server, apache)
+                    .downloadToDirectory(file(server.url("/content").uri(), gzip, 1, hash(gzip)),
+                            () -> false, directory);
+
+            try (InputStream stream = result.decompressingStream()) {
+                Assert.assertEquals("a\nb\n", new String(bytes(stream), StandardCharsets.UTF_8));
+            }
+            Assert.assertFalse(Files.exists(directory));
+            server.shutdown();
+        }
+    }
+
     /** Verifies failed temp-file verification removes the temporary directory. */
     @Test
     public void tempFileFailureCleansUpDirectory() throws Exception {
