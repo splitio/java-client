@@ -230,6 +230,18 @@ public class SqliteSynchronizerTest {
                 _storage.contains("empty-overflow", "a").state());
     }
 
+    /** Verifies a missing root retains the engine-missing fallback. */
+    @Test
+    public void nullRootUsesEngineMissing() throws Exception {
+        TokenSource tokens = Mockito.mock(TokenSource.class);
+        Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null, "env-one"));
+        _storage = new SqliteLargeSegmentStorage(() -> null, tokens, CLOCK,
+                LargeSegmentsConfig.Verification.QUICK, 10, true);
+
+        Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY, _storage.contains("segment", "a").state());
+        Assert.assertTrue(_storage.isEngineMissing());
+    }
+
     /** Verifies unsupported filesystems disable large segments without mapping to a missing engine. */
     @Test
     public void unsupportedFilesystemUsesNotReady() throws Exception {

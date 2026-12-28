@@ -99,6 +99,21 @@ public class SqliteLargeSegmentStorageTest {
         _storage.close();
     }
 
+    /** Verifies a build that outlives close cannot commit a new generation. */
+    @Test
+    public void commitAfterCloseIsRejected() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        LargeSegmentProducerStorage.CommitToken token = _storage.commitToken("segment");
+        _storage.close();
+
+        LargeSegmentProducerStorage.ApplyResult result = _storage.applySnapshot(token, "segment", 1, 2, 1,
+                stream("b\n"));
+
+        Assert.assertTrue(result instanceof LargeSegmentProducerStorage.StaleCommit);
+        Assert.assertTrue(_root.readState(CLOCK).segments.containsKey("segment"));
+    }
+
     /** Verifies invalid snapshot, adoption, delta, and foreign-token inputs are contained. */
     @Test
     public void invalidInputsAreContained() throws Exception {

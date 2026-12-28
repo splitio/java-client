@@ -1458,6 +1458,57 @@ public class LargeSegmentSynchronizerTest {
         Assert.assertEquals("legacy", ((LargeSegmentContentResult.Failure) result).reason());
     }
 
+    /** Verifies shutdown preserves the caller's interrupted status. */
+    @Test
+    public void shutdownPreservesInterruption() throws Exception {
+        Fixture fixture = new Fixture(10_000);
+        try {
+            Thread.currentThread().interrupt();
+            try {
+                fixture.synchronizer.shutdown();
+            } finally {
+                Assert.assertTrue(Thread.interrupted());
+            }
+        } finally {
+            fixture.close();
+        }
+    }
+
+    /** Verifies shutdown bounds its wait when writer work ignores interruption. */
+    @Test
+    public void shutdownTimesOutWhenWriterDoesNotStop() throws Exception {
+        CountDownLatch downloadStarted = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        LargeSegmentSynchronizer.ContentDownloader content = (file, cancelled) -> {
+            downloadStarted.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return new LargeSegmentContentResult.Failure("cancelled", null, null);
+        };
+        Fixture fixture = new Fixture(10_000, new InMemoryLargeSegmentStorage(10), upperBound -> 1, content);
+        ExecutorService closer = Executors.newSingleThreadExecutor();
+        try {
+            fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/snapshot", 1)));
+            fixture.server.enqueue(new MockResponse().setBody("a\n"));
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            Assert.assertTrue(downloadStarted.await(5, TimeUnit.SECONDS));
+            Future<?> shutdown = closer.submit(fixture.synchronizer::shutdown);
+            shutdown.get(7, TimeUnit.SECONDS);
+            Assert.assertTrue(shutdown.isDone());
+        } finally {
+            release.countDown();
+            closer.shutdownNow();
+            fixture.close();
+        }
+    }
+
     private static void await(BooleanSupplier condition) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS);
         while (!condition.getAsBoolean()) {
