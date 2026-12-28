@@ -633,7 +633,12 @@ public final class LargeSegmentSynchronizer {
             try {
                 Path directory = sqlite.createDownloadDirectory(slot._name);
                 return _contentClient.downloadToDirectory(file, cancelled, directory);
-            } catch (IOException | RuntimeException e) {
+            } catch (IOException e) {
+                if ("temporary_downloads_unsupported".equals(e.getMessage())) {
+                    return _contentClient.download(file, cancelled);
+                }
+                return new LargeSegmentContentResult.Failure("stream_error", null, e);
+            } catch (RuntimeException e) {
                 return new LargeSegmentContentResult.Failure("stream_error", null, e);
             }
         }

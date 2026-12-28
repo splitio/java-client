@@ -40,6 +40,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.CRC32;
 import java.util.zip.GZIPOutputStream;
@@ -60,10 +61,14 @@ public class LargeSegmentContentClientTest {
                             () -> false, directory);
 
             Assert.assertTrue(Files.exists(directory.resolve("content.bin")));
+            Path unrelated = directory.resolve("keep.txt");
+            Files.write(unrelated, content);
             try (InputStream stream = result.decompressingStream()) {
                 Assert.assertArrayEquals(content, bytes(stream));
             }
-            Assert.assertFalse(Files.exists(directory));
+            Assert.assertTrue(Files.exists(unrelated));
+            Files.deleteIfExists(unrelated);
+            Files.deleteIfExists(directory);
             server.shutdown();
         }
     }
@@ -106,6 +111,22 @@ public class LargeSegmentContentClientTest {
             Assert.assertTrue(Files.exists(unrelated));
             Files.deleteIfExists(unrelated);
             Files.deleteIfExists(directory);
+            Path regularFile = Files.createTempFile("large-segment-not-directory", ".tmp");
+            LargeSegmentContentResult notDirectory = client(server, apache)
+                    .downloadToDirectory(file(server.url("/content").uri(), content, 0, hash(content)),
+                            () -> false, regularFile);
+            Assert.assertTrue(notDirectory instanceof LargeSegmentContentResult.Failure);
+            Files.deleteIfExists(regularFile);
+            Path unreadable = Files.createTempDirectory("large-segment-unreadable");
+            java.util.Set<java.nio.file.attribute.PosixFilePermission> permissions =
+                    Files.getPosixFilePermissions(unreadable);
+            Files.setPosixFilePermissions(unreadable, java.util.Collections.emptySet());
+            LargeSegmentContentResult unreadableResult = client(server, apache)
+                    .downloadToDirectory(file(server.url("/content").uri(), content, 0, hash(content)),
+                            () -> false, unreadable);
+            Assert.assertTrue(unreadableResult instanceof LargeSegmentContentResult.Failure);
+            Files.setPosixFilePermissions(unreadable, permissions);
+            Files.deleteIfExists(unreadable);
             server.shutdown();
         }
     }

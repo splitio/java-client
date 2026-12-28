@@ -6,7 +6,9 @@ import io.split.client.largesegments.LargeSegmentContentClient;
 import io.split.client.largesegments.LargeSegmentHttpClient;
 import io.split.client.largesegments.LargeSegmentRfdClient;
 import io.split.client.largesegments.LargeSegmentSynchronizer;
+import io.split.client.largesegments.SqliteArtifactStorage;
 import io.split.storages.LargeSegmentConsumerStorage;
+import io.split.storages.LargeSegmentProducerStorage;
 import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -225,6 +227,39 @@ public class SqliteSynchronizerTest {
         Assert.assertEquals(2, _server.getRequestCount());
         Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
                 _storage.contains("empty-overflow", "a").state());
+    }
+
+    /** Verifies unsupported temporary downloads fall back to the legacy in-memory path. */
+    @Test
+    public void unsupportedTemporaryDownloadsUseLegacyPath() throws Exception {
+        _server = new MockWebServer();
+        _server.start();
+        TokenSource tokens = Mockito.mock(TokenSource.class);
+        Mockito.when(tokens.current()).thenReturn(new Grant("jwt", Long.MAX_VALUE, null, "env-one"));
+        LargeSegmentHttpClient http = new LargeSegmentHttpClient(HttpClients.custom()
+                .disableAutomaticRetries().disableContentCompression().disableRedirectHandling().build(), tokens);
+        LargeSegmentProducerStorage storage = Mockito.mock(LargeSegmentProducerStorage.class,
+                Mockito.withSettings().extraInterfaces(SqliteArtifactStorage.class));
+        SqliteArtifactStorage sqlite = (SqliteArtifactStorage) storage;
+        LargeSegmentProducerStorage.CommitToken token = Mockito.mock(LargeSegmentProducerStorage.CommitToken.class);
+        Mockito.when(storage.commitToken("segment")).thenReturn(token);
+        Mockito.when(storage.canAdmit(token, "segment", 1)).thenReturn(true);
+        Mockito.when(storage.applySnapshot(Mockito.eq(token), Mockito.eq("segment"), Mockito.eq(0L), Mockito.eq(1L),
+                Mockito.eq(1L), Mockito.any())).thenReturn(new LargeSegmentProducerStorage.Committed(1, 1));
+        Mockito.when(sqlite.hasDiskSpace(Mockito.eq("segment"), Mockito.any())).thenReturn(true);
+        Mockito.doThrow(new IOException("temporary_downloads_unsupported"))
+                .when(sqlite).createDownloadDirectory("segment");
+        _synchronizer = new LargeSegmentSynchronizer(storage,
+                new LargeSegmentRfdClient(_server.url("/").uri(), http), new LargeSegmentContentClient(http), http,
+                1, 2, 10000, Executors.defaultThreadFactory());
+        _server.enqueue(new MockResponse().setBody(definition("/legacy-content")));
+        _server.enqueue(new MockResponse().setBody("a\n"));
+
+        _synchronizer.onDefinitionsChanged(Collections.singleton("segment"));
+
+        Mockito.verify(storage, Mockito.timeout(5000)).applySnapshot(Mockito.eq(token), Mockito.eq("segment"),
+                Mockito.eq(0L), Mockito.eq(1L), Mockito.eq(1L), Mockito.any());
+        Assert.assertEquals(2, _server.getRequestCount());
     }
 
     private void newFixture(boolean preferArtifact) throws Exception {

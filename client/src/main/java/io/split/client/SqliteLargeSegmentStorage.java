@@ -366,6 +366,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                     return;
                 }
                 _segments.remove(name, removed);
+                _diskSpaceDiagnostics.remove(name);
                 retire(removed.get());
                 retirePending();
                 if (_segments.size() < MAX_SEGMENTS) {
@@ -461,15 +462,24 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             return;
         }
         String cause = error.getClass().getSimpleName();
-        String previous = _diskSpaceDiagnostics.get(name);
-        if (!cause.equals(previous) && (previous != null || _diskSpaceDiagnostics.size() < MAX_SEGMENTS)) {
-            _diskSpaceDiagnostics.put(name, cause);
-            LOG.warn("Large segment {} download was rejected by the disk-space reserve ({})", name, cause);
+        synchronized (_writerLock) {
+            if (!_segments.containsKey(name)) {
+                return;
+            }
+            String previous = _diskSpaceDiagnostics.get(name);
+            if (!cause.equals(previous) && (previous != null || _diskSpaceDiagnostics.size() < MAX_SEGMENTS)) {
+                _diskSpaceDiagnostics.put(name, cause);
+                LOG.warn("Large segment {} download was rejected by the disk-space reserve ({})", name, cause);
+            }
         }
     }
 
     static long estimatedDownloadBytes(LargeSegmentDefinitionV2.File file) {
         return file.size > 0 ? file.size : LargeSegmentContentClient.DEFAULT_MAX_CONTENT_BYTES;
+    }
+
+    int diskSpaceDiagnosticCount() {
+        return _diskSpaceDiagnostics.size();
     }
 
     @Override

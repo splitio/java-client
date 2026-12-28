@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -69,6 +70,7 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertFalse(_storage.canAdmit("segment", -1));
         Assert.assertTrue(_storage.applySnapshot("segment", -1, 1, 1, stream("a\n"))
                 instanceof LargeSegmentProducerStorage.Committed);
+        commitSnapshot("other", -1, 1, "x");
         Assert.assertTrue(_storage.segmentNames().contains("segment"));
 
         Assert.assertTrue(_storage.setEmpty("segment", 1, 2) instanceof LargeSegmentProducerStorage.Committed);
@@ -521,6 +523,27 @@ public class SqliteLargeSegmentStorageTest {
         assertTemporaryDirectoryEmpty();
     }
 
+    /** Verifies retirement cleanup failures are contained and the new generation remains live. */
+    @Test
+    public void retirementCleanupFailureIsContained() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        Path previousDirectory = onlyDatabase().getParent();
+        AtomicReference<Path> restricted = new AtomicReference<>();
+        AtomicReference<java.util.Set<java.nio.file.attribute.PosixFilePermission>> permissions =
+                new AtomicReference<>();
+        replaceStorage(hooksRestrictPreviousGeneration(previousDirectory, restricted, permissions));
+        try {
+            LargeSegmentProducerStorage.ApplyResult result = _storage.applySnapshot(_storage.commitToken("segment"),
+                    "segment", 1, 2, 1, stream("b\n"));
+            Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Committed);
+            Assert.assertTrue(_storage.contains("segment", "b").isMember());
+            Assert.assertTrue(Files.exists(restricted.get()));
+        } finally {
+            Files.setPosixFilePermissions(restricted.get(), permissions.get());
+        }
+    }
+
     /** Verifies a post-rename directory-sync failure cleans the unpublished generation. */
     @Test
     public void directoryFsyncFailureKeepsPreviousGeneration() throws Exception {
@@ -720,6 +743,42 @@ public class SqliteLargeSegmentStorageTest {
                 SqliteLargeSegmentStorage.estimatedDownloadBytes(absentSize));
     }
 
+    /** Verifies disk diagnostics remain bounded by the segment cap. */
+    @Test
+    public void diskSpaceDiagnosticsAreBounded() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        LargeSegmentDefinitionV2.File oversized = new LargeSegmentDefinitionV2.File();
+        oversized.size = Long.MAX_VALUE;
+        for (int i = 0; i < 10_000; i++) {
+            String name = "segment-" + i;
+            Assert.assertNotNull(_storage.commitToken(name));
+            Assert.assertFalse(_storage.hasDiskSpace(name, oversized));
+        }
+        Assert.assertEquals(10_000, _storage.diskSpaceDiagnosticCount());
+        Assert.assertFalse(_storage.hasDiskSpace("segment-0", null));
+        Assert.assertEquals(10_000, _storage.diskSpaceDiagnosticCount());
+        Assert.assertFalse(_storage.hasDiskSpace("segment-overflow", oversized));
+        Assert.assertEquals(10_000, _storage.diskSpaceDiagnosticCount());
+    }
+
+    /** Verifies removal clears disk diagnostics and obsolete checks cannot reinsert them. */
+    @Test
+    public void removeClearsDiskSpaceDiagnostics() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        LargeSegmentDefinitionV2.File oversized = new LargeSegmentDefinitionV2.File();
+        oversized.size = Long.MAX_VALUE;
+        Assert.assertFalse(_storage.hasDiskSpace("segment", oversized));
+        Assert.assertEquals(1, _storage.diskSpaceDiagnosticCount());
+        Assert.assertFalse(_storage.hasDiskSpace("segment", null));
+        Assert.assertEquals(1, _storage.diskSpaceDiagnosticCount());
+
+        _storage.remove("segment");
+        Assert.assertEquals(0, _storage.diskSpaceDiagnosticCount());
+        Assert.assertFalse(_storage.hasDiskSpace("segment", oversized));
+        Assert.assertEquals(0, _storage.diskSpaceDiagnosticCount());
+    }
+
     /** Verifies closed storage rejects creation of temporary download directories. */
     @Test
     public void closedStorageRejectsTemporaryDownloadDirectory() throws Exception {
@@ -908,6 +967,32 @@ public class SqliteLargeSegmentStorageTest {
                 10, true, LargeSegmentsConfig.DEFAULT_MIN_FREE_DISK_BYTES, hooks);
     }
 
+    private static SqliteLargeSegmentStorage.WriteHooks hooksRestrictPreviousGeneration(
+            Path previousDirectory, AtomicReference<Path> restricted,
+            AtomicReference<java.util.Set<java.nio.file.attribute.PosixFilePermission>> permissions) {
+        return new SqliteLargeSegmentStorage.WriteHooks() {
+            @Override
+            public void beforeFsync(Path temporaryDirectory) { }
+
+            @Override
+            public void beforeRename(Path temporaryDirectory, Path finalDirectory) { }
+
+            @Override
+            public void afterRename(Path finalDirectory) { }
+
+            @Override
+            public void afterPublish(Path finalDirectory) {
+                try {
+                    restricted.set(previousDirectory);
+                    permissions.set(Files.getPosixFilePermissions(restricted.get()));
+                    Files.setPosixFilePermissions(restricted.get(), java.util.Collections.emptySet());
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            }
+        };
+    }
+
     private static SqliteLargeSegmentStorage.WriteHooks hooksAfterRenameFailure() {
         return new SqliteLargeSegmentStorage.WriteHooks() {
             @Override
@@ -918,7 +1003,9 @@ public class SqliteLargeSegmentStorageTest {
 
             @Override
             public void afterRename(Path finalDirectory) throws IOException {
-                throw new IOException("injected directory fsync failure");
+                Files.delete(finalDirectory.resolve("keys.sqlite"));
+                Files.delete(finalDirectory);
+                Files.delete(finalDirectory.getParent());
             }
 
             @Override

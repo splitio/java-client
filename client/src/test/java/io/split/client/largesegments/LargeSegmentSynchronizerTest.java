@@ -1447,6 +1447,17 @@ public class LargeSegmentSynchronizerTest {
         coordinator.shutdown();
     }
 
+    /** Verifies the default temp-file capability delegates to the legacy download method. */
+    @Test
+    public void defaultDownloaderKeepsLegacyDownloadPath() {
+        LargeSegmentSynchronizer.ContentDownloader downloader = (file, cancelled) ->
+                new LargeSegmentContentResult.Failure("legacy", null, null);
+
+        LargeSegmentContentResult result = downloader.downloadToDirectory(null, () -> false, null);
+
+        Assert.assertEquals("legacy", ((LargeSegmentContentResult.Failure) result).reason());
+    }
+
     private static void await(BooleanSupplier condition) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS);
         while (!condition.getAsBoolean()) {
