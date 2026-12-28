@@ -2,6 +2,7 @@ package io.split.client;
 
 import io.split.auth.Grant;
 import io.split.client.dtos.LargeSegmentDefinitionV2;
+import io.split.client.largesegments.LargeSegmentContentClient;
 import io.split.client.largesegments.SqliteArtifactStorage;
 import io.split.auth.TokenSource;
 import io.split.storages.LargeSegmentConsumerStorage;
@@ -80,6 +81,8 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private volatile boolean _closed;
     private volatile boolean _engineMissing;
     private volatile String _lastInitializationDiagnostic;
+    private volatile String _lastDiskSpaceDiagnostic;
+    private boolean _directoryFsyncUnsupported;
     private LocalLargeSegmentStorageRoot _root;
 
     SqliteLargeSegmentStorage(Supplier<LocalLargeSegmentStorageRoot> rootSupplier, TokenSource tokens,
@@ -431,7 +434,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             if (!ensureInitialized()) {
                 return false;
             }
-            long downloadBytes = Math.max(0, file.size);
+            long downloadBytes = estimatedDownloadBytes(file);
             long estimatedBuiltBytes = downloadBytes;
             if (file.format == 2) {
                 AtomicReference<Generation> slot = _segments.get(name);
@@ -442,11 +445,25 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             }
             DiskSpaceGuard.ensureAvailable(Files.getFileStore(_root.path()), downloadBytes,
                     estimatedBuiltBytes, _minFreeDiskBytes);
+            _lastDiskSpaceDiagnostic = null;
             return true;
         } catch (IOException | RuntimeException e) {
-            initializationFailed("disk_space", e);
+            diskSpaceRejected(name, e);
             return false;
         }
+    }
+
+    private void diskSpaceRejected(String name, Throwable error) {
+        String diagnostic = name + ":" + error.getClass().getSimpleName();
+        if (!diagnostic.equals(_lastDiskSpaceDiagnostic)) {
+            LOG.warn("Large segment {} download was rejected by the disk-space reserve ({})",
+                    name, error.getClass().getSimpleName());
+            _lastDiskSpaceDiagnostic = diagnostic;
+        }
+    }
+
+    static long estimatedDownloadBytes(LargeSegmentDefinitionV2.File file) {
+        return file.size > 0 ? file.size : LargeSegmentContentClient.DEFAULT_MAX_CONTENT_BYTES;
     }
 
     @Override
@@ -601,7 +618,9 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 _writeHooks.beforeRename(temporaryDirectory, finalDirectory);
                 moveWithRetry(temporaryDirectory, finalDirectory);
                 moved = true;
+                _writeHooks.afterRename(finalDirectory);
                 forceDirectory(finalDirectory.getParent());
+                forceDirectory(finalDirectory.getParent().getParent());
                 Generation next = new Generation(State.VALID, targetCn, finalDirectory.resolve("keys.sqlite"),
                         keys, build, ENGINE_VERSION);
                 if (!persistState(start._name, next)) {
@@ -612,9 +631,15 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 try {
                     _writeHooks.afterPublish(finalDirectory);
                     retire(previous);
+                } catch (RuntimeException e) {
+                    LOG.warn("Unable to retire the previous generation for large segment {} at {}",
+                            start._name, finalDirectory, e);
+                }
+                try {
                     retirePending();
                 } catch (RuntimeException e) {
-                    LOG.warn("Unable to retire the previous SQLite generation ({})", e.getClass().getSimpleName());
+                    LOG.warn("Unable to retire pending generations after committing large segment {} at {}",
+                            start._name, finalDirectory, e);
                 }
                 _completedBuilds.incrementAndGet();
                 return new Committed(targetCn, keys);
@@ -645,11 +670,21 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         }
     }
 
-    private static void forceDirectory(Path directory) throws IOException {
-        try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+    private void forceDirectory(Path directory) throws IOException {
+        final FileChannel channel;
+        try {
+            channel = FileChannel.open(directory, StandardOpenOption.READ);
+        } catch (java.nio.file.AccessDeniedException | UnsupportedOperationException e) {
+            if (!_directoryFsyncUnsupported) {
+                LOG.debug("Directory fsync is unsupported for SQLite storage; continuing without it");
+                _directoryFsyncUnsupported = true;
+            }
+            return;
+        }
+        try {
             channel.force(true);
-        } catch (IOException e) {
-            LOG.warn("Unable to fsync SQLite directory {} ({})", directory.getFileName(), e.getClass().getSimpleName());
+        } finally {
+            channel.close();
         }
     }
 
@@ -1146,12 +1181,17 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             public void beforeRename(Path temporaryDirectory, Path finalDirectory) { }
 
             @Override
+            public void afterRename(Path finalDirectory) { }
+
+            @Override
             public void afterPublish(Path finalDirectory) { }
         };
 
         void beforeFsync(Path temporaryDirectory) throws IOException;
 
         void beforeRename(Path temporaryDirectory, Path finalDirectory) throws IOException;
+
+        void afterRename(Path finalDirectory) throws IOException;
 
         void afterPublish(Path finalDirectory) throws RuntimeException;
     }

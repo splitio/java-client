@@ -3,6 +3,7 @@ package io.split.client;
 import io.split.auth.Grant;
 import io.split.auth.TokenSource;
 import io.split.client.dtos.LargeSegmentDefinitionV2;
+import io.split.client.utils.Json;
 import io.split.storages.LargeSegmentConsumerStorage;
 import io.split.storages.LargeSegmentProducerStorage;
 import org.junit.After;
@@ -520,6 +521,24 @@ public class SqliteLargeSegmentStorageTest {
         assertTemporaryDirectoryEmpty();
     }
 
+    /** Verifies a post-rename directory-sync failure cleans the unpublished generation. */
+    @Test
+    public void directoryFsyncFailureKeepsPreviousGeneration() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        Path previous = onlyDatabase();
+        replaceStorage(hooksAfterRenameFailure());
+
+        LargeSegmentProducerStorage.ApplyResult result = _storage.applySnapshot(_storage.commitToken("segment"),
+                "segment", 1, 2, 1, stream("b\n"));
+
+        Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Error);
+        Assert.assertTrue(Files.exists(previous));
+        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+        Assert.assertEquals(previous, onlyDatabase());
+        assertTemporaryDirectoryEmpty();
+    }
+
     /** Verifies an fsync failure leaves the previous generation and root metadata intact. */
     @Test
     public void fsyncFailureKeepsPreviousGeneration() throws Exception {
@@ -695,6 +714,9 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertFalse(_storage.hasDiskSpace("segment", delta));
         Assert.assertTrue(_storage.contains("segment", "a").isMember());
         Assert.assertFalse(_storage.hasDiskSpace("segment", null));
+        LargeSegmentDefinitionV2.File absentSize = Json.fromJson("{\"f\":0}", LargeSegmentDefinitionV2.File.class);
+        Assert.assertEquals(io.split.client.largesegments.LargeSegmentContentClient.DEFAULT_MAX_CONTENT_BYTES,
+                SqliteLargeSegmentStorage.estimatedDownloadBytes(absentSize));
     }
 
     /** Verifies closed storage rejects creation of temporary download directories. */
@@ -885,6 +907,24 @@ public class SqliteLargeSegmentStorageTest {
                 10, true, LargeSegmentsConfig.DEFAULT_MIN_FREE_DISK_BYTES, hooks);
     }
 
+    private static SqliteLargeSegmentStorage.WriteHooks hooksAfterRenameFailure() {
+        return new SqliteLargeSegmentStorage.WriteHooks() {
+            @Override
+            public void beforeFsync(Path temporaryDirectory) { }
+
+            @Override
+            public void beforeRename(Path temporaryDirectory, Path finalDirectory) { }
+
+            @Override
+            public void afterRename(Path finalDirectory) throws IOException {
+                throw new IOException("injected directory fsync failure");
+            }
+
+            @Override
+            public void afterPublish(Path finalDirectory) { }
+        };
+    }
+
     private static SqliteLargeSegmentStorage.WriteHooks hooksAfterPublishFailure() {
         return new SqliteLargeSegmentStorage.WriteHooks() {
             @Override
@@ -892,6 +932,9 @@ public class SqliteLargeSegmentStorageTest {
 
             @Override
             public void beforeRename(Path temporaryDirectory, Path finalDirectory) { }
+
+            @Override
+            public void afterRename(Path finalDirectory) { }
 
             @Override
             public void afterPublish(Path finalDirectory) {
@@ -915,6 +958,9 @@ public class SqliteLargeSegmentStorageTest {
                     throw new IOException("injected rename failure");
                 }
             }
+
+            @Override
+            public void afterRename(Path finalDirectory) { }
 
             @Override
             public void afterPublish(Path finalDirectory) { }

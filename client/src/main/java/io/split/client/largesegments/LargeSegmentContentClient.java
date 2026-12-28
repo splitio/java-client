@@ -47,7 +47,8 @@ public final class LargeSegmentContentClient {
     private static final int BUFFER_SIZE = 8192;
     private static final int COMPRESSION_NONE = 0;
     private static final int COMPRESSION_GZIP = 1;
-    private static final long DEFAULT_MAX_CONTENT_BYTES = 128L * 1024 * 1024;
+    /** Default maximum undeclared content size for bounded downloads (128 MiB). */
+    public static final long DEFAULT_MAX_CONTENT_BYTES = 128L * 1024 * 1024;
 
     private final LargeSegmentHttpClient _httpClient;
     private final Clock _clock;
@@ -279,11 +280,13 @@ public final class LargeSegmentContentClient {
                 try {
                     Files.deleteIfExists(path);
                 } catch (IOException | SecurityException e) {
-                    LOG.warn("Unable to delete temporary large-segment content ({})", e.getClass().getSimpleName());
+                    LOG.warn("Unable to delete temporary large-segment entry {} in {} ({})",
+                            path, directory, e.getClass().getSimpleName());
                 }
             });
         } catch (IOException | SecurityException e) {
-            LOG.warn("Unable to inspect temporary large-segment content ({})", e.getClass().getSimpleName());
+            LOG.warn("Unable to inspect temporary large-segment content in {} ({})",
+                    directory, e.getClass().getSimpleName());
         }
     }
 
