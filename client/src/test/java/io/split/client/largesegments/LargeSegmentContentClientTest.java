@@ -304,6 +304,59 @@ public class LargeSegmentContentClientTest {
         Files.deleteIfExists(directory);
     }
 
+    /** Verifies local stream failures retain their storage classification. */
+    @Test
+    public void localStreamFailuresAreWrapped() throws Exception {
+        InputStream failingInput = new InputStream() {
+            @Override
+            public int read() throws IOException {
+                throw new IOException("read failure");
+            }
+
+            @Override
+            public int read(byte[] buffer, int offset, int length) throws IOException {
+                throw new IOException("read failure");
+            }
+
+            @Override
+            public void close() throws IOException {
+                throw new IOException("close failure");
+            }
+        };
+        assertLocalFailure(() -> new LargeSegmentContentClient.LocalInputStream(failingInput).read());
+        assertLocalFailure(() -> new LargeSegmentContentClient.LocalInputStream(failingInput)
+                .read(new byte[1], 0, 1));
+        assertLocalFailure(() -> new LargeSegmentContentClient.LocalInputStream(failingInput).close());
+        OutputStream failingOutput = new OutputStream() {
+            @Override
+            public void write(int value) throws IOException {
+                throw new IOException("write failure");
+            }
+
+            @Override
+            public void write(byte[] buffer, int offset, int length) throws IOException {
+                throw new IOException("write failure");
+            }
+
+            @Override
+            public void close() throws IOException {
+                throw new IOException("close failure");
+            }
+        };
+        assertLocalFailure(() -> new LargeSegmentContentClient.LocalOutputStream(failingOutput).write(1));
+        assertLocalFailure(() -> new LargeSegmentContentClient.LocalOutputStream(failingOutput)
+                .write(new byte[1], 0, 1));
+        assertLocalFailure(() -> new LargeSegmentContentClient.LocalOutputStream(failingOutput).close());
+        Path directory = Files.createTempDirectory("large-segment-local-failure");
+        Path file = directory.resolve("file");
+        Files.write(file, bytes("content"));
+        assertLocalFailure(() -> LargeSegmentContentClient.newLocalInput(directory.resolve("missing")));
+        assertLocalFailure(() -> LargeSegmentContentClient.newLocalOutput(file.resolve("child")));
+        assertLocalFailure(() -> LargeSegmentContentClient.createLocalDirectories(file.resolve("child")));
+        Files.deleteIfExists(file);
+        Files.deleteIfExists(directory);
+    }
+
     /** Verifies response-close failures close the stream and remove owned temporary content. */
     @Test
     public void responseCloseFailureCleansTemporaryContent() throws Exception {
@@ -1022,6 +1075,19 @@ public class LargeSegmentContentClientTest {
             gzip.write(bytes(value));
         }
         return output.toByteArray();
+    }
+
+    private interface IoAction {
+        void run() throws IOException;
+    }
+
+    private static void assertLocalFailure(IoAction action) {
+        try {
+            action.run();
+            Assert.fail("Expected local I/O failure");
+        } catch (IOException e) {
+            Assert.assertTrue(e instanceof LargeSegmentContentClient.LocalContentException);
+        }
     }
 
     private static byte[] bytes(String value) {

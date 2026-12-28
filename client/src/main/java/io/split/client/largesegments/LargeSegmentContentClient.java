@@ -285,14 +285,14 @@ public final class LargeSegmentContentClient {
         }
     }
 
-    private static final class LocalContentException extends IOException {
-        private LocalContentException(Throwable cause) {
+    static final class LocalContentException extends IOException {
+        LocalContentException(Throwable cause) {
             super(cause);
         }
     }
 
-    private static final class LocalInputStream extends FilterInputStream {
-        private LocalInputStream(InputStream input) {
+    static final class LocalInputStream extends FilterInputStream {
+        LocalInputStream(InputStream input) {
             super(input);
         }
 
@@ -324,8 +324,8 @@ public final class LargeSegmentContentClient {
         }
     }
 
-    private static final class LocalOutputStream extends FilterOutputStream {
-        private LocalOutputStream(OutputStream output) {
+    static final class LocalOutputStream extends FilterOutputStream {
+        LocalOutputStream(OutputStream output) {
             super(output);
         }
 
