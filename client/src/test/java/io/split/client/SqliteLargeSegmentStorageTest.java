@@ -714,6 +714,7 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertFalse(_storage.hasDiskSpace("segment", delta));
         Assert.assertTrue(_storage.contains("segment", "a").isMember());
         Assert.assertFalse(_storage.hasDiskSpace("segment", null));
+        Assert.assertFalse(_storage.hasDiskSpace(null, null));
         LargeSegmentDefinitionV2.File absentSize = Json.fromJson("{\"f\":0}", LargeSegmentDefinitionV2.File.class);
         Assert.assertEquals(io.split.client.largesegments.LargeSegmentContentClient.DEFAULT_MAX_CONTENT_BYTES,
                 SqliteLargeSegmentStorage.estimatedDownloadBytes(absentSize));

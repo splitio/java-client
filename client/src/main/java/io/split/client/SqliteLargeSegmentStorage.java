@@ -430,6 +430,9 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
 
     @Override
     public boolean hasDiskSpace(String name, LargeSegmentDefinitionV2.File file) {
+        if (name == null) {
+            return false;
+        }
         try {
             if (!ensureInitialized()) {
                 return false;
@@ -454,6 +457,9 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     }
 
     private void diskSpaceRejected(String name, Throwable error) {
+        if (name == null) {
+            return;
+        }
         String cause = error.getClass().getSimpleName();
         String previous = _diskSpaceDiagnostics.get(name);
         if (!cause.equals(previous) && (previous != null || _diskSpaceDiagnostics.size() < MAX_SEGMENTS)) {
