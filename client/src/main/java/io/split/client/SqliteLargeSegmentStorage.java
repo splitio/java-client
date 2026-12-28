@@ -644,8 +644,8 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private static void forceDirectory(Path directory) throws IOException {
         try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
             channel.force(true);
-        } catch (IOException ignored) {
-            // Some platforms do not support opening a directory for fsync.
+        } catch (IOException e) {
+            LOG.warn("Unable to fsync SQLite directory {} ({})", directory.getFileName(), e.getClass().getSimpleName());
         }
     }
 
