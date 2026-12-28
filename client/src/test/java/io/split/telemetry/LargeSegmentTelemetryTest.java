@@ -65,6 +65,7 @@ public class LargeSegmentTelemetryTest {
         ExecutorService executor = Executors.newFixedThreadPool(4);
         CountDownLatch start = new CountDownLatch(1);
         List<Future<?>> updates = new ArrayList<>();
+        long observed = 0;
         try {
             for (int thread = 0; thread < 4; thread++) {
                 updates.add(executor.submit(() -> {
@@ -76,14 +77,25 @@ public class LargeSegmentTelemetryTest {
                 }));
             }
             start.countDown();
+            boolean running;
+            do {
+                running = false;
+                for (Future<?> update : updates) {
+                    running |= !update.isDone();
+                }
+                Long count = telemetry.popHTTPErrors().getLargeSegments().get(500L);
+                observed += count == null ? 0 : count;
+            } while (running);
             for (Future<?> update : updates) {
                 update.get();
             }
         } finally {
             executor.shutdownNow();
         }
+        Long remaining = telemetry.popHTTPErrors().getLargeSegments().get(500L);
+        observed += remaining == null ? 0 : remaining;
 
-        Assert.assertEquals(1000, telemetry.popHTTPErrors().getLargeSegments().get(500L).longValue());
+        Assert.assertEquals(1000, observed);
     }
 
     /** Verifies aggregate key counts are visible after cross-thread storage updates. */

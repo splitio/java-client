@@ -280,7 +280,7 @@ public final class LargeSegmentSynchronizer {
                 slot._pushChangeNumber = changeNumber;
                 long pushToken = ++slot._pushToken;
                 if (_telemetry != null) {
-                    _telemetry.recordLargeSegmentUpdateFromSSE();
+                    LargeSegmentTelemetry.updateFromSse(_telemetry);
                 }
                 long delayMs = intervalMs <= 0 ? 0 : Math.floorMod(_jitter.applyAsLong(intervalMs), intervalMs);
                 try {

@@ -103,16 +103,12 @@ public final class LargeSegmentHttpClient implements Closeable {
     }
 
     private void recordError(int status, long start) {
-        if (_telemetry != null) {
-            _telemetry.recordLargeSegmentSyncError(status);
-            _telemetry.recordLargeSegmentSyncLatency(System.currentTimeMillis() - start);
-        }
+        LargeSegmentTelemetry.error(_telemetry, status);
+        LargeSegmentTelemetry.latency(_telemetry, System.currentTimeMillis() - start);
     }
 
     private void recordLatency(long start) {
-        if (_telemetry != null) {
-            _telemetry.recordLargeSegmentSyncLatency(System.currentTimeMillis() - start);
-        }
+        LargeSegmentTelemetry.latency(_telemetry, System.currentTimeMillis() - start);
     }
 
     @Override

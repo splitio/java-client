@@ -178,10 +178,9 @@ public class InMemoryTelemetryStorage implements TelemetryStorage{
         errors.setEvents(_httpErrors.get(ResourceEnum.EVENT_SYNC));
         errors.setTelemetry(_httpErrors.get(ResourceEnum.TELEMETRY_SYNC));
         errors.setToken(_httpErrors.get(ResourceEnum.TOKEN_SYNC));
-        errors.setLargeSegments(new java.util.HashMap<>(_largeSegmentHttpErrors));
+        errors.setLargeSegments(drainLargeSegmentHttpErrors());
 
         _httpErrors.clear();
-        _largeSegmentHttpErrors.clear();
         initHttpErrors();
 
         return errors;
@@ -316,6 +315,17 @@ public class InMemoryTelemetryStorage implements TelemetryStorage{
     @Override
     public void recordUpdatesFromSSE(UpdatesFromSSEEnum updatesFromSSEEnum) {
         _updatesFromSSERecords.get(updatesFromSSEEnum).incrementAndGet();
+    }
+
+    private java.util.Map<Long, Long> drainLargeSegmentHttpErrors() {
+        java.util.Map<Long, Long> drained = new java.util.HashMap<>();
+        for (Long status : _largeSegmentHttpErrors.keySet()) {
+            Long count = _largeSegmentHttpErrors.remove(status);
+            if (count != null) {
+                drained.put(status, count);
+            }
+        }
+        return drained;
     }
 
     @Override

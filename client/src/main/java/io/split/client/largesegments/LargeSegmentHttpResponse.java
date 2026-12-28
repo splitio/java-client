@@ -13,6 +13,7 @@ public final class LargeSegmentHttpResponse implements Closeable {
     private final CloseableHttpResponse _response;
     private final TelemetryRuntimeProducer _telemetry;
     private final long _start;
+    private final Object _completionLock = new Object();
     private boolean _completed;
 
     LargeSegmentHttpResponse(CloseableHttpResponse response) {
@@ -39,14 +40,16 @@ public final class LargeSegmentHttpResponse implements Closeable {
         return entity == null ? new ByteArrayInputStream(new byte[0]) : entity.getContent();
     }
 
-    synchronized void markSuccessful() {
-        if (_completed) {
-            return;
-        }
-        _completed = true;
-        if (_telemetry != null) {
-            _telemetry.recordLargeSegmentSuccessfulSync(System.currentTimeMillis());
-            _telemetry.recordLargeSegmentSyncLatency(System.currentTimeMillis() - _start);
+    void markSuccessful() {
+        synchronized (_completionLock) {
+            if (_completed) {
+                return;
+            }
+            _completed = true;
+            if (_telemetry != null) {
+                LargeSegmentTelemetry.success(_telemetry);
+                LargeSegmentTelemetry.latency(_telemetry, System.currentTimeMillis() - _start);
+            }
         }
     }
 
@@ -55,11 +58,11 @@ public final class LargeSegmentHttpResponse implements Closeable {
         try {
             _response.close();
         } finally {
-            synchronized (this) {
+            synchronized (_completionLock) {
                 if (!_completed) {
                     _completed = true;
                     if (_telemetry != null) {
-                        _telemetry.recordLargeSegmentSyncLatency(System.currentTimeMillis() - _start);
+                        LargeSegmentTelemetry.latency(_telemetry, System.currentTimeMillis() - _start);
                     }
                 }
             }

@@ -102,6 +102,24 @@ public class LargeSegmentHttpClientTest {
         }
     }
 
+    /** Verifies telemetry producer failures are isolated from SDK behavior. */
+    @Test
+    public void telemetryFailuresAreContained() {
+        TelemetryRuntimeProducer telemetry = Mockito.mock(TelemetryRuntimeProducer.class);
+        Mockito.doThrow(new RuntimeException("telemetry")).when(telemetry)
+                .recordLargeSegmentSuccessfulSync(Mockito.anyLong());
+        Mockito.doThrow(new RuntimeException("telemetry")).when(telemetry)
+                .recordLargeSegmentSyncError(Mockito.anyInt());
+        Mockito.doThrow(new RuntimeException("telemetry")).when(telemetry)
+                .recordLargeSegmentSyncLatency(Mockito.anyLong());
+        Mockito.doThrow(new RuntimeException("telemetry")).when(telemetry).recordLargeSegmentUpdateFromSSE();
+
+        LargeSegmentTelemetry.success(telemetry);
+        LargeSegmentTelemetry.error(telemetry, 500);
+        LargeSegmentTelemetry.latency(telemetry, 1);
+        LargeSegmentTelemetry.updateFromSse(telemetry);
+    }
+
     @Test
     public void customHeadersAreAppliedWithoutOverridingBearer() throws Exception {
         try (MockWebServer server = new MockWebServer();
