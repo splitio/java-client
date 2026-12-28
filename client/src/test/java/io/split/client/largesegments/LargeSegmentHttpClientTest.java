@@ -59,6 +59,7 @@ public class LargeSegmentHttpClientTest {
         }
     }
 
+    /** Verifies successful and failed requests update large-segment telemetry. */
     @Test
     public void httpOutcomesAreRecordedInTelemetry() throws Exception {
         try (MockWebServer server = new MockWebServer();
@@ -66,6 +67,8 @@ public class LargeSegmentHttpClientTest {
             server.start();
             server.enqueue(new MockResponse().setResponseCode(200).setBody("ok"));
             server.enqueue(new MockResponse().setResponseCode(500));
+            server.enqueue(new MockResponse().setResponseCode(304));
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("incomplete"));
             TokenSource tokens = Mockito.mock(TokenSource.class);
             Mockito.when(tokens.current()).thenReturn(new Grant("jwt-one", 2000, null));
             TelemetryRuntimeProducer telemetry = Mockito.mock(TelemetryRuntimeProducer.class);
@@ -74,6 +77,7 @@ public class LargeSegmentHttpClientTest {
 
             try (LargeSegmentHttpResponse response = client.get(server.url("/ok").uri())) {
                 Assert.assertEquals(200, response.statusCode());
+                response.markSuccessful();
             }
             try {
                 client.get(server.url("/error").uri());
@@ -81,10 +85,19 @@ public class LargeSegmentHttpClientTest {
             } catch (LargeSegmentHttpException expected) {
                 Assert.assertEquals(500, expected.statusCode());
             }
+            try {
+                client.get(server.url("/not-modified").uri());
+                Assert.fail("expected 304 response");
+            } catch (LargeSegmentHttpException expected) {
+                Assert.assertEquals(304, expected.statusCode());
+            }
+            try (LargeSegmentHttpResponse response = client.get(server.url("/incomplete").uri())) {
+                Assert.assertEquals(200, response.statusCode());
+            }
 
             Mockito.verify(telemetry).recordLargeSegmentSuccessfulSync(Mockito.anyLong());
             Mockito.verify(telemetry).recordLargeSegmentSyncError(500);
-            Mockito.verify(telemetry, Mockito.times(2)).recordLargeSegmentSyncLatency(Mockito.anyLong());
+            Mockito.verify(telemetry, Mockito.times(4)).recordLargeSegmentSyncLatency(Mockito.anyLong());
             server.shutdown();
         }
     }

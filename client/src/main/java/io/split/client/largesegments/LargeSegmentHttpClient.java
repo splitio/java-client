@@ -11,6 +11,7 @@ import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpHeaders;
+import org.apache.hc.core5.http.HttpStatus;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -82,10 +83,13 @@ public final class LargeSegmentHttpClient implements Closeable {
         }
         int status = response.getCode();
         if (status >= 200 && status < 300) {
-            recordSuccess(start);
-            return new LargeSegmentHttpResponse(response);
+            return new LargeSegmentHttpResponse(response, _telemetry, start);
         }
-        recordError(status, start);
+        if (status == HttpStatus.SC_NOT_MODIFIED) {
+            recordLatency(start);
+        } else {
+            recordError(status, start);
+        }
 
         Header retryAfter = response.getFirstHeader(HttpHeaders.RETRY_AFTER);
         LargeSegmentHttpException error = new LargeSegmentHttpException(status,
@@ -96,13 +100,6 @@ public final class LargeSegmentHttpClient implements Closeable {
             error.addSuppressed(closeError);
         }
         throw error;
-    }
-
-    private void recordSuccess(long start) {
-        if (_telemetry != null) {
-            _telemetry.recordLargeSegmentSuccessfulSync(System.currentTimeMillis());
-            _telemetry.recordLargeSegmentSyncLatency(System.currentTimeMillis() - start);
-        }
     }
 
     private void recordError(int status, long start) {

@@ -185,6 +185,7 @@ public class TelemetryInMemorySubmitterTest {
         Assert.assertEquals(1, stats.getUpdatesFromSSE().getSplits());
     }
 
+    /** Verifies large-segment aggregates are populated by the existing submitter. */
     @Test
     public void testLargeSegmentAggregates() throws Exception {
         TelemetryStorage telemetryStorage = new InMemoryTelemetryStorage();

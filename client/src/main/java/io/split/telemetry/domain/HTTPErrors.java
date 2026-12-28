@@ -91,10 +91,12 @@ public class HTTPErrors {
         this._telemetry = _telemetry;
     }
 
+    /** Returns large-segment HTTP errors without exposing mutable internal state. */
     public Map<Long, Long> getLargeSegments() {
-        return _largeSegments;
+        return java.util.Collections.unmodifiableMap(new java.util.HashMap<>(_largeSegments));
     }
 
+    /** Sets large-segment HTTP errors. */
     public void setLargeSegments(Map<Long, Long> _largeSegments) {
         this._largeSegments = _largeSegments;
     }

@@ -91,10 +91,12 @@ public class HTTPLatencies {
         this._telemetry = _telemetry;
     }
 
+    /** Returns large-segment latency buckets without exposing mutable internal state. */
     public List<Long> getLargeSegments() {
-        return _largeSegments;
+        return java.util.Collections.unmodifiableList(new ArrayList<>(_largeSegments));
     }
 
+    /** Sets large-segment latency buckets. */
     public void setLargeSegments(List<Long> _largeSegments) {
         this._largeSegments = _largeSegments;
     }

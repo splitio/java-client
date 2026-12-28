@@ -2,7 +2,9 @@ package io.split.client.largesegments;
 
 import io.split.auth.Grant;
 import io.split.auth.TokenSource;
+import io.split.client.RequestDecorator;
 import io.split.client.dtos.LargeSegmentDefinitionV2;
+import io.split.telemetry.storage.TelemetryRuntimeProducer;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.SocketPolicy;
@@ -38,6 +40,31 @@ public class LargeSegmentRfdClientTest {
 
             Assert.assertTrue(client.fetch("plain") instanceof RfdResult.Success);
             Assert.assertEquals("/v2/largeSegmentDefinition/plain", server.takeRequest().getPath());
+            server.shutdown();
+        }
+    }
+
+    /** Verifies telemetry completes only after validation and excludes normal 304 responses from errors. */
+    @Test
+    public void telemetryWaitsForValidatedDefinitionAndSkips304Errors() throws Exception {
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(EMPTY_DEFINITION));
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(
+                    "{\"v\":\"2.0\",\"t\":\"bad\",\"cn\":42}"));
+            server.enqueue(new MockResponse().setResponseCode(304));
+            TelemetryRuntimeProducer telemetry = Mockito.mock(TelemetryRuntimeProducer.class);
+            LargeSegmentHttpClient httpClient = new LargeSegmentHttpClient(apache, tokens(),
+                    new RequestDecorator(null), telemetry);
+            LargeSegmentRfdClient client = new LargeSegmentRfdClient(server.url("/").uri(), httpClient);
+
+            Assert.assertTrue(client.fetch("segment") instanceof RfdResult.Success);
+            Assert.assertTrue(client.fetch("segment") instanceof RfdResult.InvalidDefinition);
+            Assert.assertTrue(client.fetch("segment", 42L) instanceof RfdResult.NotModified);
+
+            Mockito.verify(telemetry).recordLargeSegmentSuccessfulSync(Mockito.anyLong());
+            Mockito.verify(telemetry, Mockito.times(3)).recordLargeSegmentSyncLatency(Mockito.anyLong());
+            Mockito.verify(telemetry, Mockito.never()).recordLargeSegmentSyncError(Mockito.anyInt());
             server.shutdown();
         }
     }

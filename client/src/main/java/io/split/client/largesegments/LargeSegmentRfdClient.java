@@ -76,9 +76,11 @@ public final class LargeSegmentRfdClient {
                     return new RfdResult.InvalidDefinition(LargeSegmentDefinitionV2.DTO_MALFORMED, null);
                 }
                 String validationError = definition.validate();
-                return validationError == null
-                        ? new RfdResult.Success(definition)
-                        : new RfdResult.InvalidDefinition(validationError, null);
+                if (validationError == null) {
+                    response.markSuccessful();
+                    return new RfdResult.Success(definition);
+                }
+                return new RfdResult.InvalidDefinition(validationError, null);
             } catch (Exception e) {
                 if (hasIoCause(e)) {
                     return new RfdResult.RetryableError("network", null, null, e);

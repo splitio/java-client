@@ -235,6 +235,7 @@ public final class LargeSegmentContentClient {
                         stream = new DeleteOnCloseInputStream(stream, temporaryDirectory);
                     }
                     success = new LargeSegmentContentResult.Success(stream, contentChunks.size());
+                    response.markSuccessful();
                 } catch (IOException | RuntimeException e) {
                     if (fileMode) {
                         try {

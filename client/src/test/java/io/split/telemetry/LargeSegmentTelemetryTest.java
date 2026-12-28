@@ -12,6 +12,12 @@ import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 /** Verifies aggregate-only large-segment telemetry payloads. */
 public class LargeSegmentTelemetryTest {
@@ -50,6 +56,53 @@ public class LargeSegmentTelemetryTest {
         Assert.assertEquals(1, stats.getLargeSegmentKeyCount());
         Assert.assertFalse(payload.contains(SEGMENT_NAME));
         Assert.assertFalse(payload.contains(KEY));
+    }
+
+    /** Verifies concurrent same-status failures are counted atomically. */
+    @Test
+    public void concurrentHttpErrorsAreNotLost() throws Exception {
+        InMemoryTelemetryStorage telemetry = new InMemoryTelemetryStorage();
+        ExecutorService executor = Executors.newFixedThreadPool(4);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<?>> updates = new ArrayList<>();
+        try {
+            for (int thread = 0; thread < 4; thread++) {
+                updates.add(executor.submit(() -> {
+                    start.await();
+                    for (int count = 0; count < 250; count++) {
+                        telemetry.recordLargeSegmentSyncError(500);
+                    }
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (Future<?> update : updates) {
+                update.get();
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+
+        Assert.assertEquals(1000, telemetry.popHTTPErrors().getLargeSegments().get(500L).longValue());
+    }
+
+    /** Verifies aggregate key counts are visible after cross-thread storage updates. */
+    @Test
+    public void aggregateCountsAreVisibleAcrossThreads() throws Exception {
+        InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(10);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> update = executor.submit(() -> {
+                storage.applySnapshot(SEGMENT_NAME, -1, 1, 1,
+                        new ByteArrayInputStream((KEY + "\n").getBytes(StandardCharsets.UTF_8)));
+                return null;
+            });
+            update.get();
+        } finally {
+            executor.shutdownNow();
+        }
+
+        Assert.assertEquals(1, storage.getKeyCount());
     }
 
     /** Verifies the config payload never carries segment identifiers. */
