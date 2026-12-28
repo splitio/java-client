@@ -22,15 +22,16 @@ public interface SqliteArtifactStorage {
         return true;
     }
 
+    /** Returns whether this storage can download content into a temporary directory. */
+    default boolean supportsTemporaryDownloads() {
+        return false;
+    }
+
     /**
      * Creates a temporary download directory owned by the SQLite storage root.
      *
      * @throws IOException if the temporary download directory cannot be created.
      */
-    default boolean supportsTemporaryDownloads() {
-        return false;
-    }
-
     default Path createDownloadDirectory(String name) throws IOException {
         throw new IOException("temporary_downloads_unsupported");
     }
