@@ -12,8 +12,6 @@ import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.HttpStatus;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -21,16 +19,12 @@ import java.net.URI;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class LargeSegmentHttpClient implements Closeable {
-    private static final Logger LOG = LoggerFactory.getLogger(LargeSegmentHttpClient.class);
-
     private final CloseableHttpClient _httpClient;
     private final TokenSource _tokenSource;
     private final RequestDecorator _requestDecorator;
     private final TelemetryRuntimeProducer _telemetry;
-    private final AtomicBoolean _missingDependencyLogged = new AtomicBoolean();
 
     public LargeSegmentHttpClient(CloseableHttpClient httpClient, TokenSource tokenSource) {
         this(httpClient, tokenSource, new RequestDecorator(null), null);
@@ -58,10 +52,6 @@ public final class LargeSegmentHttpClient implements Closeable {
         String missingDependency = _httpClient == null ? "http_client_missing"
                 : _tokenSource == null ? "token_source_missing" : null;
         if (missingDependency != null) {
-            if (_missingDependencyLogged.compareAndSet(false, true)) {
-                LOG.error("Large-segment HTTP configuration is missing {}",
-                        _httpClient == null ? "httpClient" : "tokenSource");
-            }
             throw new AuthError(missingDependency, false);
         }
         Grant grant = _tokenSource.current();
