@@ -455,8 +455,12 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             throw new IOException("storage_unavailable");
         }
         Path temporary = _root.path().resolve("tmp");
-        Files.createDirectories(temporary);
-        return Files.createTempDirectory(temporary, "download-");
+        try {
+            Files.createDirectories(temporary);
+            return Files.createTempDirectory(temporary, "download-");
+        } catch (SecurityException e) {
+            throw new IOException("temporary_downloads_unsupported", e);
+        }
     }
 
     @Override
