@@ -83,6 +83,11 @@ public class LargeSegmentContentClientTest {
 
             Assert.assertTrue(result instanceof LargeSegmentContentResult.Failure);
             Assert.assertFalse(Files.exists(directory));
+            LargeSegmentContentResult invalidDirectory = client(server, apache)
+                    .downloadToDirectory(file, () -> false, null);
+            Assert.assertTrue(invalidDirectory instanceof LargeSegmentContentResult.Failure);
+            Assert.assertEquals("invalid_temp_directory",
+                    ((LargeSegmentContentResult.Failure) invalidDirectory).reason());
             server.shutdown();
         }
     }

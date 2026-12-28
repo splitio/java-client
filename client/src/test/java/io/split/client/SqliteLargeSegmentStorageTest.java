@@ -2,6 +2,7 @@ package io.split.client;
 
 import io.split.auth.Grant;
 import io.split.auth.TokenSource;
+import io.split.client.dtos.LargeSegmentDefinitionV2;
 import io.split.storages.LargeSegmentConsumerStorage;
 import io.split.storages.LargeSegmentProducerStorage;
 import org.junit.After;
@@ -663,6 +664,37 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertEquals("unknown", SqliteLargeSegmentStorage.sqliteDriverVersion(driver));
     }
 
+    /** Verifies disk estimation includes the committed delta base and ENOSPC leaves the old store live. */
+    @Test
+    public void diskSpaceCheckIncludesCommittedDeltaBase() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        LargeSegmentDefinitionV2.File delta = new LargeSegmentDefinitionV2.File();
+        delta.format = 2;
+        delta.size = 1;
+        Assert.assertTrue(_storage.hasDiskSpace("segment", delta));
+
+        delta.size = Long.MAX_VALUE;
+        Assert.assertFalse(_storage.hasDiskSpace("segment", delta));
+        Assert.assertTrue(_storage.contains("segment", "a").isMember());
+        Assert.assertFalse(_storage.hasDiskSpace("segment", null));
+    }
+
+    /** Verifies closed storage rejects creation of temporary download directories. */
+    @Test
+    public void closedStorageRejectsTemporaryDownloadDirectory() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        Assert.assertTrue(_storage.contains("segment", "a").state()
+                == LargeSegmentConsumerStorage.State.NOT_READY);
+        _storage.close();
+        try {
+            _storage.createDownloadDirectory("segment");
+            Assert.fail("Expected storage_unavailable");
+        } catch (IOException expected) {
+            Assert.assertEquals("storage_unavailable", expected.getMessage());
+        }
+    }
+
     /** Verifies null segment names never escape as unchecked host exceptions. */
     @Test
     public void nullNamesAreContained() throws Exception {
@@ -699,7 +731,7 @@ public class SqliteLargeSegmentStorageTest {
 
     /** Verifies default storage capabilities preserve existing implementations. */
     @Test
-    public void defaultStorageCapabilitiesAreSafe() {
+    public void defaultStorageCapabilitiesAreSafe() throws Exception {
         LargeSegmentConsumerStorage consumer = (name, key) -> null;
         Assert.assertFalse(consumer.isEngineMissing());
         io.split.client.largesegments.SqliteArtifactStorage artifacts =
@@ -717,6 +749,13 @@ public class SqliteLargeSegmentStorageTest {
                     }
                 };
         Assert.assertFalse(artifacts.isCapacityExceeded(null, null));
+        Assert.assertTrue(artifacts.hasDiskSpace(null, null));
+        try {
+            artifacts.createDownloadDirectory("segment");
+            Assert.fail("Expected unsupported temporary downloads");
+        } catch (UnsupportedOperationException expected) {
+            Assert.assertNotNull(expected);
+        }
     }
 
     /** Verifies keys with a strict prefix are ordered by unsigned length after the common bytes. */

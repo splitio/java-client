@@ -20,6 +20,12 @@ public class DiskSpaceGuardTest {
         } catch (IOException expected) {
             Assert.assertEquals("ENOSPC", expected.getMessage());
         }
+        try {
+            DiskSpaceGuard.ensureAvailable(store, -1, 0, 0);
+            Assert.fail("Expected negative input rejection");
+        } catch (IllegalArgumentException expected) {
+            Assert.assertNotNull(expected);
+        }
     }
 
     /** Verifies arithmetic cannot wrap below the required space. */

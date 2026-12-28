@@ -184,6 +184,9 @@ public class LocalLargeSegmentStorageRootTest {
         Path stale = root.resolve("segments/stale/generation");
         Files.createDirectories(stale.getParent());
         Files.write(stale, "stale".getBytes(StandardCharsets.UTF_8));
+        Path temporary = root.resolve("tmp/download/content.bin");
+        Files.createDirectories(temporary.getParent());
+        Files.write(temporary, "partial".getBytes(StandardCharsets.UTF_8));
         byte[] originalLayout = Files.readAllBytes(root.resolve("layout.json"));
         Assert.assertTrue(storage.initializeAfterAuth("env-one", "unchanged-writer", CLOCK));
         Assert.assertArrayEquals(originalLayout, Files.readAllBytes(root.resolve("layout.json")));
@@ -196,6 +199,7 @@ public class LocalLargeSegmentStorageRootTest {
 
         Assert.assertTrue(storage.initializeAfterAuth("env-two", "new-writer", CLOCK));
         Assert.assertFalse(Files.exists(stale));
+        Assert.assertFalse(Files.exists(root.resolve("tmp")));
         LocalLargeSegmentStorageRoot.State reset = storage.readState(CLOCK);
         Assert.assertEquals(0, reset.seq);
         Assert.assertTrue(reset.segments.isEmpty());
