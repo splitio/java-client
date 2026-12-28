@@ -681,10 +681,8 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             }
             return;
         }
-        try {
+        try (FileChannel ignored = channel) {
             channel.force(true);
-        } finally {
-            channel.close();
         }
     }
 
