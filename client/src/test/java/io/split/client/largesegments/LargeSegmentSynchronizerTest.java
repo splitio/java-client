@@ -4,6 +4,8 @@ import io.split.auth.Grant;
 import io.split.auth.TokenSource;
 import io.split.storages.LargeSegmentConsumerStorage;
 import io.split.storages.LargeSegmentProducerStorage;
+import io.split.telemetry.domain.enums.UpdatesFromSSEEnum;
+import io.split.telemetry.storage.TelemetryRuntimeProducer;
 import io.split.storages.memory.InMemoryLargeSegmentStorage;
 import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
@@ -1445,6 +1447,29 @@ public class LargeSegmentSynchronizerTest {
         coordinator.startPolling();
         coordinator.stopPolling();
         coordinator.shutdown();
+    }
+
+    /** Verifies large-segment push notifications update the aggregate SSE counter. */
+    @Test
+    public void pushNotificationRecordsTelemetry() throws Exception {
+        Fixture fixture = new Fixture(10_000);
+        try {
+            TelemetryRuntimeProducer telemetry = Mockito.mock(TelemetryRuntimeProducer.class);
+            LargeSegmentSynchronizer synchronizer = new LargeSegmentSynchronizer(telemetry, fixture.storage,
+                    new LargeSegmentRfdClient(fixture.server.url("/").uri(), fixture.httpClient),
+                    new LargeSegmentContentClient(fixture.httpClient), fixture.httpClient,
+                    1, 2, 10_000, Executors.defaultThreadFactory());
+            try {
+                synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+                synchronizer.onDefinitionUpdate("seg", 1, 0);
+            } finally {
+                synchronizer.shutdown();
+            }
+
+            Mockito.verify(telemetry).recordUpdatesFromSSE(UpdatesFromSSEEnum.LARGE_SEGMENTS);
+        } finally {
+            fixture.close();
+        }
     }
 
     /** Verifies the default temp-file capability delegates to the legacy download method. */

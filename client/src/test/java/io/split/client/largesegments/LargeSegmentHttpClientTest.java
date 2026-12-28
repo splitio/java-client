@@ -4,6 +4,10 @@ import io.split.auth.AuthError;
 import io.split.auth.Grant;
 import io.split.auth.TokenSource;
 import io.split.client.RequestDecorator;
+import io.split.telemetry.domain.enums.HTTPLatenciesEnum;
+import io.split.telemetry.domain.enums.LastSynchronizationRecordsEnum;
+import io.split.telemetry.domain.enums.ResourceEnum;
+import io.split.telemetry.storage.TelemetryRuntimeProducer;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -54,6 +58,38 @@ public class LargeSegmentHttpClientTest {
             Assert.assertNull(request.getHeader("SplitSDKClientKey"));
             Assert.assertNull(request.getHeader("X-Custom-Decorator"));
             Assert.assertNull(request.getHeader(HttpHeaders.ACCEPT_ENCODING));
+            server.shutdown();
+        }
+    }
+
+    @Test
+    public void httpOutcomesAreRecordedInTelemetry() throws Exception {
+        try (MockWebServer server = new MockWebServer();
+             CloseableHttpClient apache = rawApacheClient()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("ok"));
+            server.enqueue(new MockResponse().setResponseCode(500));
+            TokenSource tokens = Mockito.mock(TokenSource.class);
+            Mockito.when(tokens.current()).thenReturn(new Grant("jwt-one", 2000, null));
+            TelemetryRuntimeProducer telemetry = Mockito.mock(TelemetryRuntimeProducer.class);
+            LargeSegmentHttpClient client = new LargeSegmentHttpClient(apache, tokens,
+                    new RequestDecorator(null), telemetry);
+
+            try (LargeSegmentHttpResponse response = client.get(server.url("/ok").uri())) {
+                Assert.assertEquals(200, response.statusCode());
+            }
+            try {
+                client.get(server.url("/error").uri());
+                Assert.fail("expected HTTP failure");
+            } catch (LargeSegmentHttpException expected) {
+                Assert.assertEquals(500, expected.statusCode());
+            }
+
+            Mockito.verify(telemetry).recordSuccessfulSync(Mockito.eq(LastSynchronizationRecordsEnum.LARGE_SEGMENTS),
+                    Mockito.anyLong());
+            Mockito.verify(telemetry).recordSyncError(ResourceEnum.LARGE_SEGMENT_SYNC, 500);
+            Mockito.verify(telemetry, Mockito.times(2)).recordSyncLatency(
+                    Mockito.eq(HTTPLatenciesEnum.LARGE_SEGMENTS), Mockito.anyLong());
             server.shutdown();
         }
     }

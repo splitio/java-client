@@ -273,9 +273,9 @@ public class SplitFactoryImpl implements SplitFactory {
                         config.getThreadFactory());
             }
             largeSegmentHttpClient = new LargeSegmentHttpClient(buildLargeSegmentsHttpClient(config, sslContext),
-                    largeSegmentTokenSource, _requestDecorator);
+                    largeSegmentTokenSource, _requestDecorator, _telemetryStorageProducer);
             largeSegmentRfdClient = new LargeSegmentRfdClient(_rootTarget, largeSegmentHttpClient);
-            largeSegmentSynchronizer = new LargeSegmentSynchronizer(
+            largeSegmentSynchronizer = new LargeSegmentSynchronizer(_telemetryStorageProducer,
                     (LargeSegmentProducerStorage) largeSegmentStorage, largeSegmentRfdClient,
                     new LargeSegmentContentClient(largeSegmentHttpClient), largeSegmentHttpClient,
                     config.largeSegments().maxConcurrentSyncs(), config.largeSegments().maxConcurrentFetches(),
@@ -297,7 +297,7 @@ public class SplitFactoryImpl implements SplitFactory {
         _segmentCache = segmentCache;
         _telemetrySynchronizer = new TelemetryInMemorySubmitter(_splitHttpClient, URI.create(config.telemetryURL()),
                 telemetryStorage,
-                splitCache, _segmentCache, telemetryStorage, _startTime);
+                splitCache, _segmentCache, largeSegmentStorage, telemetryStorage, _startTime);
 
         // Events manager: must exist (dispatchers registered) before any sync task can start, so SDK_READY can't be lost.
         _eventsManager = SdkEventsManager.create(config.getThreadFactory());

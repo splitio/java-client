@@ -114,6 +114,21 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertTrue(_root.readState(CLOCK).segments.containsKey("segment"));
     }
 
+    /** Verifies aggregate telemetry counts include valid and empty stores but exclude corruption. */
+    @Test
+    public void aggregateCountsExcludeCorruptGenerations() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("segment", -1, 1, "a", "b");
+        Assert.assertTrue(_storage.setEmpty("empty", -1, 2) instanceof LargeSegmentProducerStorage.Committed);
+        Assert.assertEquals(2, _storage.getSegmentCount());
+        Assert.assertEquals(2, _storage.getKeyCount());
+
+        _storage.markCorrupt("segment");
+
+        Assert.assertEquals(1, _storage.getSegmentCount());
+        Assert.assertEquals(0, _storage.getKeyCount());
+    }
+
     /** Verifies invalid snapshot, adoption, delta, and foreign-token inputs are contained. */
     @Test
     public void invalidInputsAreContained() throws Exception {

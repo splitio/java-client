@@ -9,6 +9,7 @@ import io.split.integrations.IntegrationsConfig;
 import io.split.integrations.NewRelicListener;
 import io.split.service.SplitHttpClient;
 import io.split.storages.SegmentCacheConsumer;
+import io.split.storages.LargeSegmentConsumerStorage;
 import io.split.storages.SplitCacheConsumer;
 import io.split.telemetry.domain.Config;
 import io.split.telemetry.domain.Rates;
@@ -36,15 +37,25 @@ public class TelemetryInMemorySubmitter implements TelemetrySynchronizer{
     private TelemetryStorageConsumer _telemetryStorageConsumer;
     private SplitCacheConsumer _splitCacheConsumer;
     private SegmentCacheConsumer _segmentCacheConsumer;
+    private LargeSegmentConsumerStorage _largeSegmentStorage;
     private final long _initStartTime;
 
     public TelemetryInMemorySubmitter(SplitHttpClient client, URI telemetryRootEndpoint, TelemetryStorageConsumer telemetryStorageConsumer,
                                       SplitCacheConsumer splitCacheConsumer, SegmentCacheConsumer segmentCacheConsumer,
                                       TelemetryRuntimeProducer telemetryRuntimeProducer, long initStartTime) throws URISyntaxException {
+        this(client, telemetryRootEndpoint, telemetryStorageConsumer, splitCacheConsumer, segmentCacheConsumer, null,
+                telemetryRuntimeProducer, initStartTime);
+    }
+
+    public TelemetryInMemorySubmitter(SplitHttpClient client, URI telemetryRootEndpoint, TelemetryStorageConsumer telemetryStorageConsumer,
+                                      SplitCacheConsumer splitCacheConsumer, SegmentCacheConsumer segmentCacheConsumer,
+                                      LargeSegmentConsumerStorage largeSegmentStorage,
+                                      TelemetryRuntimeProducer telemetryRuntimeProducer, long initStartTime) throws URISyntaxException {
         _httpHttpTelemetryMemorySender = HttpTelemetryMemorySender.create(client, telemetryRootEndpoint, telemetryRuntimeProducer);
         _telemetryStorageConsumer = checkNotNull(telemetryStorageConsumer);
         _splitCacheConsumer = checkNotNull(splitCacheConsumer);
         _segmentCacheConsumer = checkNotNull(segmentCacheConsumer);
+        _largeSegmentStorage = largeSegmentStorage;
         _initStartTime = initStartTime;
     }
 
@@ -69,6 +80,10 @@ public class TelemetryInMemorySubmitter implements TelemetrySynchronizer{
         stats.setSplitCount(_splitCacheConsumer.getAll().stream().count());
         stats.setSegmentCount(_segmentCacheConsumer.getSegmentCount());
         stats.setSegmentKeyCount(_segmentCacheConsumer.getKeyCount());
+        if (_largeSegmentStorage != null) {
+            stats.setLargeSegmentCount(_largeSegmentStorage.getSegmentCount());
+            stats.setLargeSegmentKeyCount(_largeSegmentStorage.getKeyCount());
+        }
         _httpHttpTelemetryMemorySender.postStats(stats);
     }
 
@@ -88,6 +103,10 @@ public class TelemetryInMemorySubmitter implements TelemetrySynchronizer{
         stats.setSplitCount(_splitCacheConsumer.getAll().stream().count());
         stats.setSegmentCount(_segmentCacheConsumer.getSegmentCount());
         stats.setSegmentKeyCount(_segmentCacheConsumer.getKeyCount());
+        if (_largeSegmentStorage != null) {
+            stats.setLargeSegmentCount(_largeSegmentStorage.getSegmentCount());
+            stats.setLargeSegmentKeyCount(_largeSegmentStorage.getKeyCount());
+        }
         stats.setSessionLengthMs(_telemetryStorageConsumer.getSessionLength());
         stats.setEventsQueued(_telemetryStorageConsumer.getEventStats(EventsDataRecordsEnum.EVENTS_QUEUED));
         stats.setEventsDropped(_telemetryStorageConsumer.getEventStats(EventsDataRecordsEnum.EVENTS_DROPPED));

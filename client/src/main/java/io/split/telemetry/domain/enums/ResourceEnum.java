@@ -7,5 +7,6 @@ public enum ResourceEnum {
     IMPRESSION_COUNT_SYNC,
     EVENT_SYNC,
     TELEMETRY_SYNC,
-    TOKEN_SYNC
+    TOKEN_SYNC,
+    LARGE_SEGMENT_SYNC
 }

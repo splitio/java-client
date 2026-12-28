@@ -7,6 +7,7 @@ import io.split.client.utils.SDKMetadata;
 import io.split.service.SplitHttpClient;
 import io.split.service.SplitHttpClientImpl;
 import io.split.storages.SegmentCacheConsumer;
+import io.split.storages.LargeSegmentConsumerStorage;
 import io.split.storages.SplitCacheConsumer;
 import io.split.client.ApiKeyCounter;
 import io.split.client.SplitClientConfig;
@@ -32,9 +33,7 @@ import org.junit.Test;
 import org.mockito.Mockito;
 
 import java.io.IOException;
-import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Modifier;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
@@ -92,7 +91,7 @@ public class TelemetryInMemorySubmitterTest {
 
     @Test
     public void testConfig() throws InvocationTargetException, NoSuchMethodException, IllegalAccessException,
-            IOException, URISyntaxException, NoSuchFieldException {
+            IOException, URISyntaxException {
         ApiKeyCounter.getApiKeyCounterInstance().clearApiKeys();
         ApiKeyCounter.getApiKeyCounterInstance().add(FIRST_KEY);
         ApiKeyCounter.getApiKeyCounterInstance().add(FIRST_KEY);
@@ -103,16 +102,10 @@ public class TelemetryInMemorySubmitterTest {
         CloseableHttpClient httpClient = TestHelper.mockHttpClient(TELEMETRY_ENDPOINT, HttpStatus.SC_OK);
         SplitHttpClient splitHttpClient = SplitHttpClientImpl.create(httpClient, new RequestDecorator(null), "qwerty",
                 metadata());
-        TelemetryInMemorySubmitter telemetrySynchronizer = getTelemetrySynchronizer(splitHttpClient);
+        TelemetryInMemorySubmitter telemetrySynchronizer = getTelemetrySynchronizer(splitHttpClient, telemetryStorage);
         SplitClientConfig splitClientConfig = SplitClientConfig.builder()
                 .flagSetsFilter(Arrays.asList("a", "_b", "a", "a", "c", "d", "_d")).build();
         populateConfig(telemetryStorage);
-        Field telemetryStorageConsumer = TelemetryInMemorySubmitter.class.getDeclaredField("_telemetryStorageConsumer");
-        telemetryStorageConsumer.setAccessible(true);
-        Field modifiersField = Field.class.getDeclaredField("modifiers");
-        modifiersField.setAccessible(true);
-        modifiersField.setInt(telemetryStorageConsumer, telemetryStorageConsumer.getModifiers() & ~Modifier.FINAL);
-        telemetryStorageConsumer.set(telemetrySynchronizer, telemetryStorage);
         Config config = telemetrySynchronizer.generateConfig(splitClientConfig, 100l,
                 ApiKeyCounter.getApiKeyCounterInstance().getFactoryInstances(), new ArrayList<>());
         Assert.assertEquals(3, config.getRedundantFactories());
@@ -128,15 +121,8 @@ public class TelemetryInMemorySubmitterTest {
         CloseableHttpClient httpClient = TestHelper.mockHttpClient(TELEMETRY_ENDPOINT, HttpStatus.SC_OK);
         SplitHttpClient splitHttpClient = SplitHttpClientImpl.create(httpClient, new RequestDecorator(null), "qwerty",
                 metadata());
-        TelemetryInMemorySubmitter telemetrySynchronizer = getTelemetrySynchronizer(splitHttpClient);
+        TelemetryInMemorySubmitter telemetrySynchronizer = getTelemetrySynchronizer(splitHttpClient, telemetryStorage);
         populateStats(telemetryStorage);
-        Field telemetryStorageConsumer = TelemetryInMemorySubmitter.class.getDeclaredField("_telemetryStorageConsumer");
-        telemetryStorageConsumer.setAccessible(true);
-        Field modifiersField = Field.class.getDeclaredField("modifiers");
-        modifiersField.setAccessible(true);
-        modifiersField.setInt(telemetryStorageConsumer, telemetryStorageConsumer.getModifiers() & ~Modifier.FINAL);
-
-        telemetryStorageConsumer.set(telemetrySynchronizer, telemetryStorage);
         Stats stats = telemetrySynchronizer.generateStats();
         Assert.assertEquals(2, stats.getMethodLatencies().getTreatment().stream().mapToInt(Long::intValue).sum());
         Assert.assertEquals(2, stats.getMethodLatencies().getTreatments().stream().mapToInt(Long::intValue).sum());
@@ -199,8 +185,36 @@ public class TelemetryInMemorySubmitterTest {
         Assert.assertEquals(1, stats.getUpdatesFromSSE().getSplits());
     }
 
+    @Test
+    public void testLargeSegmentAggregates() throws Exception {
+        TelemetryStorage telemetryStorage = new InMemoryTelemetryStorage();
+        telemetryStorage.recordSuccessfulSync(LastSynchronizationRecordsEnum.LARGE_SEGMENTS, 321);
+        telemetryStorage.recordUpdatesFromSSE(UpdatesFromSSEEnum.LARGE_SEGMENTS);
+        LargeSegmentConsumerStorage largeSegmentStorage = Mockito.mock(LargeSegmentConsumerStorage.class);
+        Mockito.when(largeSegmentStorage.getSegmentCount()).thenReturn(2L);
+        Mockito.when(largeSegmentStorage.getKeyCount()).thenReturn(3L);
+        CloseableHttpClient httpClient = TestHelper.mockHttpClient(TELEMETRY_ENDPOINT, HttpStatus.SC_OK);
+        SplitHttpClient splitHttpClient = SplitHttpClientImpl.create(httpClient, new RequestDecorator(null), "qwerty",
+                metadata());
+        TelemetryInMemorySubmitter submitter = new TelemetryInMemorySubmitter(splitHttpClient,
+                URI.create(TELEMETRY_ENDPOINT), telemetryStorage, Mockito.mock(SplitCacheConsumer.class),
+                Mockito.mock(SegmentCacheConsumer.class), largeSegmentStorage,
+                Mockito.mock(TelemetryRuntimeProducer.class), 0L);
+
+        Stats stats = submitter.generateStats();
+
+        Assert.assertEquals(321, stats.getLastSynchronization().getLargeSegments());
+        Assert.assertEquals(1, stats.getUpdatesFromSSE().getLargeSegments());
+        Assert.assertEquals(2, stats.getLargeSegmentCount());
+        Assert.assertEquals(3, stats.getLargeSegmentKeyCount());
+    }
+
     private TelemetryInMemorySubmitter getTelemetrySynchronizer(SplitHttpClient httpClient) throws URISyntaxException {
-        TelemetryStorageConsumer consumer = Mockito.mock(InMemoryTelemetryStorage.class);
+        return getTelemetrySynchronizer(httpClient, Mockito.mock(InMemoryTelemetryStorage.class));
+    }
+
+    private TelemetryInMemorySubmitter getTelemetrySynchronizer(SplitHttpClient httpClient,
+                                                                TelemetryStorageConsumer consumer) throws URISyntaxException {
         TelemetryRuntimeProducer telemetryRuntimeProducer = Mockito.mock(TelemetryRuntimeProducer.class);
         SplitCacheConsumer splitCacheConsumer = Mockito.mock(SplitCacheConsumer.class);
         SegmentCacheConsumer segmentCacheConsumer = Mockito.mock(SegmentCacheConsumer.class);

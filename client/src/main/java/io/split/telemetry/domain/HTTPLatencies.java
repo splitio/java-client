@@ -13,6 +13,7 @@ public class HTTPLatencies {
     /* package private */ static final String FIELD_EVENTS = "ev";
     /* package private */ static final String FIELD_TOKEN = "to";
     /* package private */ static final String FIELD_TELEMETRY = "te";
+    /* package private */ static final String FIELD_LARGE_SEGMENTS = "mls";
 
     @SerializedName(FIELD_SPLIT)
     private List<Long> _splits;
@@ -28,6 +29,8 @@ public class HTTPLatencies {
     private List<Long> _token;
     @SerializedName(FIELD_TELEMETRY)
     private List<Long> _telemetry;
+    @SerializedName(FIELD_LARGE_SEGMENTS)
+    private List<Long> _largeSegments;
 
     public HTTPLatencies() {
         _splits = new ArrayList<>();
@@ -37,6 +40,7 @@ public class HTTPLatencies {
         _events = new ArrayList<>();
         _token = new ArrayList<>();
         _telemetry = new ArrayList<>();
+        _largeSegments = new ArrayList<>();
     }
 
     public List<Long> getSplits() {
@@ -85,6 +89,14 @@ public class HTTPLatencies {
 
     public void setTelemetry(List<Long> _telemetry) {
         this._telemetry = _telemetry;
+    }
+
+    public List<Long> getLargeSegments() {
+        return _largeSegments;
+    }
+
+    public void setLargeSegments(List<Long> _largeSegments) {
+        this._largeSegments = _largeSegments;
     }
 
     public List<Long> getImpressionsCount() {

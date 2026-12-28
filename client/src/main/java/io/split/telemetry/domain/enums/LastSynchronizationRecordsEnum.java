@@ -7,5 +7,6 @@ public enum LastSynchronizationRecordsEnum {
     IMPRESSIONS_COUNT,
     EVENTS,
     TOKEN,
-    TELEMETRY
+    TELEMETRY,
+    LARGE_SEGMENTS
 }

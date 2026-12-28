@@ -159,6 +159,8 @@ public class InMemoryTelemetryStorage implements TelemetryStorage{
         lastSynchronization.setEvents(_lastSynchronizationRecords.get(LastSynchronizationRecordsEnum.EVENTS).get());
         lastSynchronization.setTelemetry(_lastSynchronizationRecords.get(LastSynchronizationRecordsEnum.TELEMETRY).get());
         lastSynchronization.setToken(_lastSynchronizationRecords.get(LastSynchronizationRecordsEnum.TOKEN).get());
+        lastSynchronization.setLargeSegments(_lastSynchronizationRecords.get(
+                LastSynchronizationRecordsEnum.LARGE_SEGMENTS).get());
 
         return lastSynchronization;
     }
@@ -173,6 +175,7 @@ public class InMemoryTelemetryStorage implements TelemetryStorage{
         errors.setEvents(_httpErrors.get(ResourceEnum.EVENT_SYNC));
         errors.setTelemetry(_httpErrors.get(ResourceEnum.TELEMETRY_SYNC));
         errors.setToken(_httpErrors.get(ResourceEnum.TOKEN_SYNC));
+        errors.setLargeSegments(_httpErrors.get(ResourceEnum.LARGE_SEGMENT_SYNC));
 
         _httpErrors.clear();
         initHttpErrors();
@@ -190,6 +193,7 @@ public class InMemoryTelemetryStorage implements TelemetryStorage{
         latencies.setEvents(_httpLatencies.get(HTTPLatenciesEnum.EVENTS).fetchAndClearAll());
         latencies.setTelemetry(_httpLatencies.get(HTTPLatenciesEnum.TELEMETRY).fetchAndClearAll());
         latencies.setToken(_httpLatencies.get(HTTPLatenciesEnum.TOKEN).fetchAndClearAll());
+        latencies.setLargeSegments(_httpLatencies.get(HTTPLatenciesEnum.LARGE_SEGMENTS).fetchAndClearAll());
 
         return latencies;
     }
@@ -239,6 +243,7 @@ public class InMemoryTelemetryStorage implements TelemetryStorage{
     public UpdatesFromSSE popUpdatesFromSSE() {
         UpdatesFromSSE updatesFromSSE = new UpdatesFromSSE();
         updatesFromSSE.setSplits(_updatesFromSSERecords.get(UpdatesFromSSEEnum.SPLITS).getAndSet(0L));
+        updatesFromSSE.setLargeSegments(_updatesFromSSERecords.get(UpdatesFromSSEEnum.LARGE_SEGMENTS).getAndSet(0L));
         return updatesFromSSE;
     }
 
@@ -306,7 +311,7 @@ public class InMemoryTelemetryStorage implements TelemetryStorage{
 
     @Override
     public void recordUpdatesFromSSE(UpdatesFromSSEEnum updatesFromSSEEnum) {
-        _updatesFromSSERecords.get(UpdatesFromSSEEnum.SPLITS).incrementAndGet();
+        _updatesFromSSERecords.get(updatesFromSSEEnum).incrementAndGet();
     }
 
     private void initMethodLatencies() {
@@ -329,6 +334,7 @@ public class InMemoryTelemetryStorage implements TelemetryStorage{
         _httpLatencies.put(HTTPLatenciesEnum.EVENTS, new AtomicLongArray(MAX_LATENCY_BUCKET_COUNT));
         _httpLatencies.put(HTTPLatenciesEnum.TELEMETRY, new AtomicLongArray(MAX_LATENCY_BUCKET_COUNT));
         _httpLatencies.put(HTTPLatenciesEnum.TOKEN, new AtomicLongArray(MAX_LATENCY_BUCKET_COUNT));
+        _httpLatencies.put(HTTPLatenciesEnum.LARGE_SEGMENTS, new AtomicLongArray(MAX_LATENCY_BUCKET_COUNT));
     }
 
     private void initHttpErrors() {
@@ -339,6 +345,7 @@ public class InMemoryTelemetryStorage implements TelemetryStorage{
         _httpErrors.put(ResourceEnum.EVENT_SYNC, Maps.newConcurrentMap());
         _httpErrors.put(ResourceEnum.TELEMETRY_SYNC, Maps.newConcurrentMap());
         _httpErrors.put(ResourceEnum.TOKEN_SYNC, Maps.newConcurrentMap());
+        _httpErrors.put(ResourceEnum.LARGE_SEGMENT_SYNC, Maps.newConcurrentMap());
     }
 
     private void initMethodExceptions() {
@@ -381,6 +388,7 @@ public class InMemoryTelemetryStorage implements TelemetryStorage{
         _lastSynchronizationRecords.put(LastSynchronizationRecordsEnum.IMPRESSIONS_COUNT, new AtomicLong());
         _lastSynchronizationRecords.put(LastSynchronizationRecordsEnum.TOKEN, new AtomicLong());
         _lastSynchronizationRecords.put(LastSynchronizationRecordsEnum.TELEMETRY, new AtomicLong());
+        _lastSynchronizationRecords.put(LastSynchronizationRecordsEnum.LARGE_SEGMENTS, new AtomicLong());
     }
 
     private void initEventDataRecords() {
@@ -390,5 +398,6 @@ public class InMemoryTelemetryStorage implements TelemetryStorage{
 
     private void initUpdatesFromSEE() {
         _updatesFromSSERecords.put(UpdatesFromSSEEnum.SPLITS, new AtomicLong());
+        _updatesFromSSERecords.put(UpdatesFromSSEEnum.LARGE_SEGMENTS, new AtomicLong());
     }
 }

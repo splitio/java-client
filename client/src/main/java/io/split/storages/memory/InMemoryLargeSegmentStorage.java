@@ -73,6 +73,23 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
     }
 
     @Override
+    public long getSegmentCount() {
+        long count = 0;
+        for (AtomicReference<Generation> slot : _segments.values()) {
+            Generation generation = slot.get();
+            if (generation != null && (generation._state == State.VALID || generation._state == State.EMPTY)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    @Override
+    public long getKeyCount() {
+        return _totalKeys;
+    }
+
+    @Override
     public List<Integer> acceptedFormats() {
         return Collections.singletonList(1);
     }

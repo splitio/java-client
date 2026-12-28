@@ -39,5 +39,15 @@ public interface LargeSegmentConsumerStorage {
         return false;
     }
 
+    /** Returns the aggregate number of held large segments for telemetry. */
+    default long getSegmentCount() {
+        return 0;
+    }
+
+    /** Returns the aggregate number of keys across held large segments for telemetry. */
+    default long getKeyCount() {
+        return 0;
+    }
+
     LookupResult contains(String name, String key);
 }

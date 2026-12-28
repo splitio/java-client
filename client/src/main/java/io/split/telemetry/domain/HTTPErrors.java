@@ -13,6 +13,7 @@ public class HTTPErrors {
     /* package private */ static final String FIELD_EVENTS = "ev";
     /* package private */ static final String FIELD_TOKEN = "to";
     /* package private */ static final String FIELD_TELEMETRY = "te";
+    /* package private */ static final String FIELD_LARGE_SEGMENTS = "mls";
 
     @SerializedName(FIELD_SPLIT)
     private Map<Long, Long> _splits;
@@ -28,6 +29,8 @@ public class HTTPErrors {
     private Map<Long, Long> _token;
     @SerializedName(FIELD_TELEMETRY)
     private Map<Long, Long> _telemetry;
+    @SerializedName(FIELD_LARGE_SEGMENTS)
+    private Map<Long, Long> _largeSegments;
 
     public HTTPErrors() {
         _splits = new ConcurrentHashMap<>();
@@ -37,6 +40,7 @@ public class HTTPErrors {
         _events = new ConcurrentHashMap<>();
         _token = new ConcurrentHashMap<>();
         _telemetry = new ConcurrentHashMap<>();
+        _largeSegments = new ConcurrentHashMap<>();
     }
 
     public Map<Long, Long> getSplits() {
@@ -85,6 +89,14 @@ public class HTTPErrors {
 
     public void setTelemetry(Map<Long, Long> _telemetry) {
         this._telemetry = _telemetry;
+    }
+
+    public Map<Long, Long> getLargeSegments() {
+        return _largeSegments;
+    }
+
+    public void setLargeSegments(Map<Long, Long> _largeSegments) {
+        this._largeSegments = _largeSegments;
     }
 
     public Map<Long, Long> getImpressionsCount() {

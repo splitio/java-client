@@ -214,6 +214,30 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     }
 
     @Override
+    public long getSegmentCount() {
+        long count = 0;
+        for (AtomicReference<Generation> slot : _segments.values()) {
+            Generation generation = slot.get();
+            if (generation != null && (generation._state == State.VALID || generation._state == State.EMPTY)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    @Override
+    public long getKeyCount() {
+        long count = 0;
+        for (AtomicReference<Generation> slot : _segments.values()) {
+            Generation generation = slot.get();
+            if (generation != null && generation._state == State.VALID) {
+                count += generation._keyCount;
+            }
+        }
+        return count;
+    }
+
+    @Override
     public List<Integer> acceptedFormats() {
         return Arrays.asList(1, 3);
     }

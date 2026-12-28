@@ -10,6 +10,7 @@ public class LastSynchronization {
     /* package private */ static final String FIELD_EVENTS = "ev";
     /* package private */ static final String FIELD_TOKEN = "to";
     /* package private */ static final String FIELD_TELEMETRY = "te";
+    /* package private */ static final String FIELD_LARGE_SEGMENTS = "mls";
 
     @SerializedName(FIELD_SPLIT)
     private long _splits;
@@ -25,6 +26,8 @@ public class LastSynchronization {
     private long _token;
     @SerializedName(FIELD_TELEMETRY)
     private long _telemetry;
+    @SerializedName(FIELD_LARGE_SEGMENTS)
+    private long _largeSegments;
 
     public long getSplits() {
         return _splits;
@@ -72,6 +75,14 @@ public class LastSynchronization {
 
     public void setTelemetry(long _telemetry) {
         this._telemetry = _telemetry;
+    }
+
+    public long getLargeSegments() {
+        return _largeSegments;
+    }
+
+    public void setLargeSegments(long _largeSegments) {
+        this._largeSegments = _largeSegments;
     }
 
     public long getImpressionsCount() {

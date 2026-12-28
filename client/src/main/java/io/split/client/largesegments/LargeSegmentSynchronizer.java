@@ -4,6 +4,8 @@ import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import io.split.client.dtos.LargeSegmentDefinitionV2;
 import io.split.engine.common.Backoff;
 import io.split.storages.LargeSegmentProducerStorage;
+import io.split.telemetry.domain.enums.UpdatesFromSSEEnum;
+import io.split.telemetry.storage.TelemetryRuntimeProducer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -50,6 +52,7 @@ public final class LargeSegmentSynchronizer {
     private final long _pollingIntervalMs;
     private final LongUnaryOperator _jitter;
     private final Runnable _beforeSlotLock;
+    private final TelemetryRuntimeProducer _telemetry;
     private final boolean _disabled;
     private final ConcurrentHashMap<String, Slot> _slots = new ConcurrentHashMap<>();
     private final Set<String> _notFoundLogged = ConcurrentHashMap.newKeySet();
@@ -76,6 +79,19 @@ public final class LargeSegmentSynchronizer {
                                     ThreadFactory threadFactory) {
         this(storage, rfdClient, contentClient, httpClient, maxConcurrentSyncs, maxConcurrentFetches,
                 pollingIntervalMs, threadFactory, LargeSegmentSynchronizer::fullJitter);
+    }
+
+    public LargeSegmentSynchronizer(TelemetryRuntimeProducer telemetry,
+                                    LargeSegmentProducerStorage storage,
+                                    LargeSegmentRfdClient rfdClient,
+                                    LargeSegmentContentClient contentClient,
+                                    LargeSegmentHttpClient httpClient,
+                                    int maxConcurrentSyncs,
+                                    int maxConcurrentFetches,
+                                    long pollingIntervalMs,
+                                    ThreadFactory threadFactory) {
+        this(storage, rfdClient, contentDownloader(contentClient), httpClient, maxConcurrentSyncs, maxConcurrentFetches,
+                pollingIntervalMs, threadFactory, LargeSegmentSynchronizer::fullJitter, null, telemetry);
     }
 
     LargeSegmentSynchronizer(LargeSegmentProducerStorage storage,
@@ -119,7 +135,7 @@ public final class LargeSegmentSynchronizer {
                              ThreadFactory threadFactory,
                              LongUnaryOperator jitter) {
         this(storage, rfdClient, contentClient, httpClient, maxConcurrentSyncs, maxConcurrentFetches,
-                pollingIntervalMs, threadFactory, jitter, null);
+                pollingIntervalMs, threadFactory, jitter, null, null);
     }
 
     LargeSegmentSynchronizer(LargeSegmentProducerStorage storage,
@@ -132,12 +148,28 @@ public final class LargeSegmentSynchronizer {
                              ThreadFactory threadFactory,
                              LongUnaryOperator jitter,
                              Runnable beforeSlotLock) {
+        this(storage, rfdClient, contentClient, httpClient, maxConcurrentSyncs, maxConcurrentFetches,
+                pollingIntervalMs, threadFactory, jitter, beforeSlotLock, null);
+    }
+
+    LargeSegmentSynchronizer(LargeSegmentProducerStorage storage,
+                             LargeSegmentRfdClient rfdClient,
+                             ContentDownloader contentClient,
+                             LargeSegmentHttpClient httpClient,
+                             int maxConcurrentSyncs,
+                             int maxConcurrentFetches,
+                             long pollingIntervalMs,
+                             ThreadFactory threadFactory,
+                             LongUnaryOperator jitter,
+                             Runnable beforeSlotLock,
+                             TelemetryRuntimeProducer telemetry) {
         _storage = storage;
         _rfdClient = rfdClient;
         _contentClient = contentClient;
         _httpClient = httpClient;
         _jitter = jitter;
         _beforeSlotLock = beforeSlotLock;
+        _telemetry = telemetry;
         _disabled = storage == null || rfdClient == null || contentClient == null || httpClient == null || jitter == null;
         int syncLimit = Math.max(1, maxConcurrentSyncs);
         int fetchLimit = Math.max(1, maxConcurrentFetches);
@@ -247,6 +279,9 @@ public final class LargeSegmentSynchronizer {
                 }
                 slot._pushChangeNumber = changeNumber;
                 long pushToken = ++slot._pushToken;
+                if (_telemetry != null) {
+                    _telemetry.recordUpdatesFromSSE(UpdatesFromSSEEnum.LARGE_SEGMENTS);
+                }
                 long delayMs = intervalMs <= 0 ? 0 : Math.floorMod(_jitter.applyAsLong(intervalMs), intervalMs);
                 try {
                     slot._pushTask = _pollExecutor.schedule(() -> triggerPush(slot, changeNumber, pushToken), delayMs,

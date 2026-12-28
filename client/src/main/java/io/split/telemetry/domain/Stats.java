@@ -24,6 +24,8 @@ public class Stats {
     /* package private */ static final String FIELD_STREAMING_EVENT = "sE";
     /* package private */ static final String FIELD_TAGS = "t";
     /* package private */ static final String FIELD_UPDATES_FROM_SSE = "ufs";
+    /* package private */ static final String FIELD_LARGE_SEGMENT_COUNT = "lsC";
+    /* package private */ static final String FIELD_LARGE_SEGMENT_KEY_COUNT = "lskC";
 
     @SerializedName(FIELD_LAST_SYNCHRONIZATION)
     private LastSynchronization _lastSynchronization;
@@ -63,6 +65,10 @@ public class Stats {
     private List<String> _tags;
     @SerializedName(FIELD_UPDATES_FROM_SSE)
     private UpdatesFromSSE _updatesFromSSE;
+    @SerializedName(FIELD_LARGE_SEGMENT_COUNT)
+    private long _largeSegmentCount;
+    @SerializedName(FIELD_LARGE_SEGMENT_KEY_COUNT)
+    private long _largeSegmentKeyCount;
 
     public LastSynchronization getLastSynchronization() {
         return _lastSynchronization;
@@ -206,6 +212,22 @@ public class Stats {
 
     public void setTags(List<String> tags) {
         this._tags = tags;
+    }
+
+    public long getLargeSegmentCount() {
+        return _largeSegmentCount;
+    }
+
+    public void setLargeSegmentCount(long largeSegmentCount) {
+        this._largeSegmentCount = largeSegmentCount;
+    }
+
+    public long getLargeSegmentKeyCount() {
+        return _largeSegmentKeyCount;
+    }
+
+    public void setLargeSegmentKeyCount(long largeSegmentKeyCount) {
+        this._largeSegmentKeyCount = largeSegmentKeyCount;
     }
 
     public UpdatesFromSSE getUpdatesFromSSE() {
