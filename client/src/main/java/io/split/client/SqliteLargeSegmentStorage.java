@@ -213,6 +213,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         return Collections.unmodifiableSet(names);
     }
 
+    /** Returns the number of valid SQLite large-segment stores. */
     @Override
     public long getSegmentCount() {
         long count = 0;
@@ -225,6 +226,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         return count;
     }
 
+    /** Returns the aggregate key count across valid SQLite large-segment stores. */
     @Override
     public long getKeyCount() {
         long count = 0;

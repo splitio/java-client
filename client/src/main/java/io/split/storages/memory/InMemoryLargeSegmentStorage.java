@@ -72,6 +72,7 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
         return Collections.unmodifiableSet(names);
     }
 
+    /** Returns the number of valid large segments currently stored. */
     @Override
     public long getSegmentCount() {
         long count = 0;
@@ -84,6 +85,7 @@ public class InMemoryLargeSegmentStorage implements LargeSegmentConsumerStorage,
         return count;
     }
 
+    /** Returns the aggregate number of keys in valid large segments. */
     @Override
     public long getKeyCount() {
         return _totalKeys;
