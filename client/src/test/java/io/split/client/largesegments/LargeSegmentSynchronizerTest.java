@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringWriter;
 import java.lang.reflect.Field;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
@@ -1519,6 +1520,25 @@ public class LargeSegmentSynchronizerTest {
             }
         } finally {
             fixture.close();
+        }
+    }
+
+    /** Verifies permanent HTTP configuration errors do not schedule retries. */
+    @Test
+    public void missingDependenciesAreTerminal() throws Exception {
+        InMemoryLargeSegmentStorage storage = Mockito.spy(new InMemoryLargeSegmentStorage(10));
+        LargeSegmentHttpClient httpClient = new LargeSegmentHttpClient(null, null);
+        LargeSegmentSynchronizer synchronizer = new LargeSegmentSynchronizer(storage,
+                new LargeSegmentRfdClient(URI.create("http://localhost"), httpClient),
+                new LargeSegmentContentClient(httpClient), httpClient,
+                1, 2, 10_000, Executors.defaultThreadFactory(), upperBound -> 1);
+        try {
+            synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            Mockito.verify(storage, Mockito.timeout(1000)).commitToken("seg");
+            Thread.sleep(50);
+            Mockito.verify(storage, Mockito.times(1)).commitToken("seg");
+        } finally {
+            synchronizer.shutdown();
         }
     }
 

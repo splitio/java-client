@@ -41,13 +41,6 @@ public class AtomicLongArray {
     }
 
     public List<Long> fetchAndClearAll() {
-        List<Long> listValues = new ArrayList<>();
-        for (AtomicLong a: array) {
-            listValues.add(a.longValue());
-        }
-
-        IntStream.range(0, array.length).forEach(x -> array[x] = new AtomicLong());
-
-        return listValues;
+        return drain();
     }
 }

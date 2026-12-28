@@ -568,7 +568,8 @@ public final class LargeSegmentSynchronizer {
         }
         if (rfd instanceof RfdResult.Failure) {
             RfdResult.Failure failure = (RfdResult.Failure) rfd;
-            return CompletableFuture.completedFuture(Outcome.retry(null)
+            Outcome outcome = isConfigurationFailure(failure.reason()) ? Outcome.terminal() : Outcome.retry(null);
+            return CompletableFuture.completedFuture(outcome
                     .withDiagnostics("rfd", failure.reason(), failure.statusCode(), failure.cause()));
         }
         if (rfd instanceof RfdResult.InvalidDefinition) {
@@ -895,8 +896,15 @@ public final class LargeSegmentSynchronizer {
             return Outcome.terminal().withDiagnostics("content", failure.reason(), failure.statusCode(), failure.cause());
         }
         LargeSegmentContentResult.Failure failure = (LargeSegmentContentResult.Failure) result;
+        if (isConfigurationFailure(failure.reason())) {
+            return Outcome.terminal().withDiagnostics("content", failure.reason(), failure.statusCode(), failure.cause());
+        }
         Outcome outcome = forceFullOnRetry ? Outcome.retryFull(null) : Outcome.retry(null);
         return outcome.withDiagnostics("content", failure.reason(), failure.statusCode(), failure.cause());
+    }
+
+    private static boolean isConfigurationFailure(String reason) {
+        return "http_client_missing".equals(reason) || "token_source_missing".equals(reason);
     }
 
     private void finish(Slot slot, Trigger trigger, long generation, Outcome outcome) {

@@ -37,7 +37,7 @@ public class TelemetryInMemorySubmitter implements TelemetrySynchronizer{
     private TelemetryStorageConsumer _telemetryStorageConsumer;
     private SplitCacheConsumer _splitCacheConsumer;
     private SegmentCacheConsumer _segmentCacheConsumer;
-    private LargeSegmentConsumerStorage _largeSegmentStorage;
+    private final LargeSegmentConsumerStorage _largeSegmentStorage;
     private final long _initStartTime;
 
     public TelemetryInMemorySubmitter(SplitHttpClient client, URI telemetryRootEndpoint, TelemetryStorageConsumer telemetryStorageConsumer,

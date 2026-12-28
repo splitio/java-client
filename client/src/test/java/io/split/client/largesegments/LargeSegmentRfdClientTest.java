@@ -14,6 +14,7 @@ import org.junit.Assert;
 import org.junit.Test;
 import org.mockito.Mockito;
 
+import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -90,6 +91,20 @@ public class LargeSegmentRfdClientTest {
             Mockito.verify(tokens, Mockito.times(1)).refresh(stale);
             server.shutdown();
         }
+    }
+
+    /** Verifies missing HTTP dependencies become non-retryable consumer failures. */
+    @Test
+    public void missingDependenciesAreNonRetryableFailures() {
+        LargeSegmentRfdClient missingClient = new LargeSegmentRfdClient(URI.create("http://localhost"),
+                new LargeSegmentHttpClient(null, null));
+        RfdResult.Failure clientFailure = (RfdResult.Failure) missingClient.fetch("segment");
+        Assert.assertEquals("http_client_missing", clientFailure.reason());
+
+        LargeSegmentRfdClient missingTokens = new LargeSegmentRfdClient(URI.create("http://localhost"),
+                new LargeSegmentHttpClient(Mockito.mock(CloseableHttpClient.class), null));
+        RfdResult.Failure tokenFailure = (RfdResult.Failure) missingTokens.fetch("segment");
+        Assert.assertEquals("token_source_missing", tokenFailure.reason());
     }
 
     /** Verifies HTTP statuses map to their typed RFD outcomes. */
