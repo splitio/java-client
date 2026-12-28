@@ -73,11 +73,6 @@ public class DiskSpaceGuardTest {
             }
 
             @Override
-            public long getBlockSize() {
-                return 4096;
-            }
-
-            @Override
             public Object getAttribute(String attribute) {
                 return null;
             }

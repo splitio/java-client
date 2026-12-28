@@ -503,6 +503,23 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertEquals(1, result.changeNumber());
     }
 
+    /** Verifies a post-publish retirement failure cannot delete the committed generation. */
+    @Test
+    public void publishFailureKeepsCommittedGeneration() throws Exception {
+        newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        commitSnapshot("segment", -1, 1, "a");
+        replaceStorage(hooksAfterPublishFailure());
+
+        LargeSegmentProducerStorage.ApplyResult result = _storage.applySnapshot(_storage.commitToken("segment"),
+                "segment", 1, 2, 1, stream("b\n"));
+
+        Assert.assertTrue(result instanceof LargeSegmentProducerStorage.Committed);
+        Assert.assertTrue(_storage.contains("segment", "b").isMember());
+        Assert.assertEquals(2, _storage.changeNumber("segment"));
+        Assert.assertTrue(Files.exists(onlyDatabase()));
+        assertTemporaryDirectoryEmpty();
+    }
+
     /** Verifies an fsync failure leaves the previous generation and root metadata intact. */
     @Test
     public void fsyncFailureKeepsPreviousGeneration() throws Exception {
@@ -687,6 +704,7 @@ public class SqliteLargeSegmentStorageTest {
         Assert.assertTrue(_storage.contains("segment", "a").state()
                 == LargeSegmentConsumerStorage.State.NOT_READY);
         _storage.close();
+        Assert.assertFalse(_storage.hasDiskSpace("segment", new LargeSegmentDefinitionV2.File()));
         try {
             _storage.createDownloadDirectory("segment");
             Assert.fail("Expected storage_unavailable");
@@ -753,8 +771,8 @@ public class SqliteLargeSegmentStorageTest {
         try {
             artifacts.createDownloadDirectory("segment");
             Assert.fail("Expected unsupported temporary downloads");
-        } catch (UnsupportedOperationException expected) {
-            Assert.assertNotNull(expected);
+        } catch (IOException expected) {
+            Assert.assertEquals("temporary_downloads_unsupported", expected.getMessage());
         }
     }
 
@@ -867,6 +885,21 @@ public class SqliteLargeSegmentStorageTest {
                 10, true, LargeSegmentsConfig.DEFAULT_MIN_FREE_DISK_BYTES, hooks);
     }
 
+    private static SqliteLargeSegmentStorage.WriteHooks hooksAfterPublishFailure() {
+        return new SqliteLargeSegmentStorage.WriteHooks() {
+            @Override
+            public void beforeFsync(Path temporaryDirectory) { }
+
+            @Override
+            public void beforeRename(Path temporaryDirectory, Path finalDirectory) { }
+
+            @Override
+            public void afterPublish(Path finalDirectory) {
+                throw new RuntimeException("injected retirement failure");
+            }
+        };
+    }
+
     private static SqliteLargeSegmentStorage.WriteHooks hooks(boolean failFsync, boolean failRename) {
         return new SqliteLargeSegmentStorage.WriteHooks() {
             @Override
@@ -882,6 +915,9 @@ public class SqliteLargeSegmentStorageTest {
                     throw new IOException("injected rename failure");
                 }
             }
+
+            @Override
+            public void afterPublish(Path finalDirectory) { }
         };
     }
 

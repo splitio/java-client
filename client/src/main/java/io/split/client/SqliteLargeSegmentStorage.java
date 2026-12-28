@@ -605,8 +605,13 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                     return new Error("state_error", null);
                 }
                 start._slot.set(next);
-                retire(previous);
-                retirePending();
+                try {
+                    _writeHooks.afterPublish(finalDirectory);
+                    retire(previous);
+                    retirePending();
+                } catch (RuntimeException e) {
+                    LOG.warn("Unable to retire the previous SQLite generation ({})", e.getClass().getSimpleName());
+                }
                 _completedBuilds.incrementAndGet();
                 return new Committed(targetCn, keys);
             } catch (IOException | RuntimeException e) {
@@ -1135,11 +1140,16 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
 
             @Override
             public void beforeRename(Path temporaryDirectory, Path finalDirectory) { }
+
+            @Override
+            public void afterPublish(Path finalDirectory) { }
         };
 
         void beforeFsync(Path temporaryDirectory) throws IOException;
 
         void beforeRename(Path temporaryDirectory, Path finalDirectory) throws IOException;
+
+        void afterPublish(Path finalDirectory) throws RuntimeException;
     }
 
     private static final class SqliteCommitToken implements CommitToken {

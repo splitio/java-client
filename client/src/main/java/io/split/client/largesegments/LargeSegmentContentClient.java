@@ -131,7 +131,7 @@ public final class LargeSegmentContentClient {
         if (_httpClient == null) {
             return new LargeSegmentContentResult.Failure("http_client_missing", null, null);
         }
-        long sizeLimit = sizePresent ? file.size : (fileMode ? Long.MAX_VALUE : _maxContentBytes);
+        long sizeLimit = sizePresent ? file.size : _maxContentBytes;
         {
         try (LargeSegmentHttpResponse response = _httpClient.get(target)) {
             if (response.statusCode() != HttpStatus.SC_OK) {
