@@ -1234,7 +1234,7 @@ public class SqliteLargeSegmentStorageTest {
     }
 
     private static final class MutableClock extends Clock {
-        private Instant _instant = Instant.parse("2026-12-23T00:00:00Z");
+        private volatile Instant _instant = Instant.parse("2026-12-23T00:00:00Z");
 
         @Override
         public java.time.ZoneId getZone() {
