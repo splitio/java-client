@@ -1495,6 +1495,7 @@ public class LargeSegmentSynchronizerTest {
     public void shutdownTimesOutWhenWriterDoesNotStop() throws Exception {
         CountDownLatch downloadStarted = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch contentReturned = new CountDownLatch(1);
         LargeSegmentSynchronizer.ContentDownloader content = (file, cancelled) -> {
             downloadStarted.countDown();
             try {
@@ -1506,11 +1507,15 @@ public class LargeSegmentSynchronizerTest {
                     Thread.currentThread().interrupt();
                 }
             }
+            contentReturned.countDown();
             return new LargeSegmentContentResult.Failure("cancelled", null, null);
         };
         Fixture fixture = new Fixture(10_000, new InMemoryLargeSegmentStorage(10), upperBound -> 1, content);
         ExecutorService closer = Executors.newSingleThreadExecutor();
         try {
+            Assert.assertTrue(fixture.storage.applySnapshot("seg", -1, 1, 1,
+                    new ByteArrayInputStream("a\n".getBytes(StandardCharsets.UTF_8)))
+                    instanceof LargeSegmentProducerStorage.Committed);
             fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 1, "/snapshot", 1)));
             fixture.server.enqueue(new MockResponse().setBody("a\n"));
             fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
@@ -1518,6 +1523,10 @@ public class LargeSegmentSynchronizerTest {
             Future<?> shutdown = closer.submit(fixture.synchronizer::shutdown);
             shutdown.get(7, TimeUnit.SECONDS);
             Assert.assertTrue(shutdown.isDone());
+            release.countDown();
+            Assert.assertTrue(contentReturned.await(5, TimeUnit.SECONDS));
+            Thread.sleep(100);
+            Assert.assertTrue(fixture.storage.contains("seg", "a").isMember());
         } finally {
             release.countDown();
             closer.shutdownNow();

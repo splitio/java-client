@@ -406,6 +406,7 @@ public final class LargeSegmentSynchronizer {
                 LOG.warn("Timed out waiting for large-segment writer synchronization to stop");
             }
         } catch (InterruptedException e) {
+            LOG.warn("Interrupted while waiting for large-segment writer synchronization to stop");
             Thread.currentThread().interrupt();
         }
         try {
@@ -874,20 +875,22 @@ public final class LargeSegmentSynchronizer {
             slot._running = false;
             if (slot._generation != generation) {
                 if (slot._cancelled) {
-                    _storage.remove(slot._name);
-                    _slots.remove(slot._name, slot);
+                    if (!_shutdown.get()) {
+                        _storage.remove(slot._name);
+                        _slots.remove(slot._name, slot);
+                    }
                 } else if (!_shutdown.get()) {
                     startSlotIfIdle(slot);
                 }
                 return;
             }
             logForbiddenOutcome(slot, outcome);
+            if (_shutdown.get()) {
+                return;
+            }
             if (slot._cancelled) {
                 _storage.remove(slot._name);
                 _slots.remove(slot._name, slot);
-                return;
-            }
-            if (_shutdown.get()) {
                 return;
             }
             if (outcome._kind == OutcomeKind.TERMINAL || outcome._kind == OutcomeKind.CAPACITY) {
