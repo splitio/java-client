@@ -19,7 +19,6 @@ import java.net.URI;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 public final class LargeSegmentHttpClient implements Closeable {
     private final CloseableHttpClient _httpClient;
@@ -39,9 +38,9 @@ public final class LargeSegmentHttpClient implements Closeable {
     /** Creates a client with custom headers and telemetry recording. */
     public LargeSegmentHttpClient(CloseableHttpClient httpClient, TokenSource tokenSource,
                                   RequestDecorator requestDecorator, TelemetryRuntimeProducer telemetry) {
-        _httpClient = Objects.requireNonNull(httpClient, "httpClient");
-        _tokenSource = Objects.requireNonNull(tokenSource, "tokenSource");
-        _requestDecorator = Objects.requireNonNull(requestDecorator, "requestDecorator");
+        _httpClient = httpClient;
+        _tokenSource = tokenSource;
+        _requestDecorator = requestDecorator == null ? new RequestDecorator(null) : requestDecorator;
         _telemetry = telemetry;
     }
 
@@ -50,6 +49,9 @@ public final class LargeSegmentHttpClient implements Closeable {
      * returns or throws. The caller owns and must close a returned response.
      */
     public LargeSegmentHttpResponse get(URI uri) throws IOException, AuthError {
+        if (_httpClient == null || _tokenSource == null) {
+            throw new IOException("Large-segment HTTP client is not configured");
+        }
         Grant grant = _tokenSource.current();
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
@@ -113,6 +115,8 @@ public final class LargeSegmentHttpClient implements Closeable {
 
     @Override
     public void close() throws IOException {
-        _httpClient.close();
+        if (_httpClient != null) {
+            _httpClient.close();
+        }
     }
 }

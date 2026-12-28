@@ -120,6 +120,19 @@ public class LargeSegmentHttpClientTest {
         LargeSegmentTelemetry.updateFromSse(telemetry);
     }
 
+    /** Verifies missing constructor dependencies produce a checked error instead of escaping null failures. */
+    @Test
+    public void nullDependenciesAreContained() throws Exception {
+        LargeSegmentHttpClient client = new LargeSegmentHttpClient(null, null, null, null);
+        try {
+            client.get(URI.create("http://localhost/segment"));
+            Assert.fail("expected missing-client failure");
+        } catch (IOException expected) {
+            Assert.assertEquals("Large-segment HTTP client is not configured", expected.getMessage());
+        }
+        client.close();
+    }
+
     @Test
     public void customHeadersAreAppliedWithoutOverridingBearer() throws Exception {
         try (MockWebServer server = new MockWebServer();
