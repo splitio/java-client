@@ -88,6 +88,18 @@ public final class LargeSegmentContentClient {
         if (temporaryDirectory == null) {
             return new LargeSegmentContentResult.Failure("invalid_temp_directory", null, null);
         }
+        try {
+            if (!Files.isDirectory(temporaryDirectory)) {
+                return new LargeSegmentContentResult.Failure("invalid_temp_directory", null, null);
+            }
+            try (java.util.stream.Stream<Path> entries = Files.list(temporaryDirectory)) {
+                if (entries.findAny().isPresent()) {
+                    return new LargeSegmentContentResult.Failure("invalid_temp_directory", null, null);
+                }
+            }
+        } catch (IOException | SecurityException e) {
+            return new LargeSegmentContentResult.Failure("invalid_temp_directory", null, e);
+        }
         return downloadInternal(file, cancelled, temporaryDirectory);
     }
 
@@ -275,17 +287,11 @@ public final class LargeSegmentContentClient {
     }
 
     private static void deleteTemporaryDirectory(Path directory) {
-        try (java.util.stream.Stream<Path> paths = Files.walk(directory)) {
-            paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
-                try {
-                    Files.deleteIfExists(path);
-                } catch (IOException | SecurityException e) {
-                    LOG.warn("Unable to delete temporary large-segment entry {} in {} ({})",
-                            path, directory, e.getClass().getSimpleName());
-                }
-            });
+        try {
+            Files.deleteIfExists(directory.resolve("content.bin"));
+            Files.deleteIfExists(directory);
         } catch (IOException | SecurityException e) {
-            LOG.warn("Unable to inspect temporary large-segment content in {} ({})",
+            LOG.warn("Unable to clean temporary large-segment content in {} ({})",
                     directory, e.getClass().getSimpleName());
         }
     }

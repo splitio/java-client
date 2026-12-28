@@ -72,6 +72,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private final WriteHooks _writeHooks;
     private final ConcurrentHashMap<String, AtomicReference<Generation>> _segments = new ConcurrentHashMap<>();
     private final Set<String> _capacityLogSuppressions = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<String, String> _diskSpaceDiagnostics = new ConcurrentHashMap<>();
     private final List<Generation> _pendingRetirements = new ArrayList<>();
     private final Object _writerLock = new Object();
     private final AtomicLong _buildCounter = new AtomicLong();
@@ -81,7 +82,6 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private volatile boolean _closed;
     private volatile boolean _engineMissing;
     private volatile String _lastInitializationDiagnostic;
-    private volatile String _lastDiskSpaceDiagnostic;
     private boolean _directoryFsyncUnsupported;
     private LocalLargeSegmentStorageRoot _root;
 
@@ -445,7 +445,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             }
             DiskSpaceGuard.ensureAvailable(Files.getFileStore(_root.path()), downloadBytes,
                     estimatedBuiltBytes, _minFreeDiskBytes);
-            _lastDiskSpaceDiagnostic = null;
+            _diskSpaceDiagnostics.remove(name);
             return true;
         } catch (IOException | RuntimeException e) {
             diskSpaceRejected(name, e);
@@ -454,11 +454,11 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     }
 
     private void diskSpaceRejected(String name, Throwable error) {
-        String diagnostic = name + ":" + error.getClass().getSimpleName();
-        if (!diagnostic.equals(_lastDiskSpaceDiagnostic)) {
-            LOG.warn("Large segment {} download was rejected by the disk-space reserve ({})",
-                    name, error.getClass().getSimpleName());
-            _lastDiskSpaceDiagnostic = diagnostic;
+        String cause = error.getClass().getSimpleName();
+        String previous = _diskSpaceDiagnostics.get(name);
+        if (!cause.equals(previous) && (previous != null || _diskSpaceDiagnostics.size() < MAX_SEGMENTS)) {
+            _diskSpaceDiagnostics.put(name, cause);
+            LOG.warn("Large segment {} download was rejected by the disk-space reserve ({})", name, cause);
         }
     }
 
@@ -628,12 +628,13 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                     return new Error("state_error", null);
                 }
                 start._slot.set(next);
+                Path previousDirectory = previous == null || previous._path == null ? null : previous._path.getParent();
                 try {
                     _writeHooks.afterPublish(finalDirectory);
                     retire(previous);
                 } catch (RuntimeException e) {
                     LOG.warn("Unable to retire the previous generation for large segment {} at {}",
-                            start._name, finalDirectory, e);
+                            start._name, previousDirectory, e);
                 }
                 try {
                     retirePending();

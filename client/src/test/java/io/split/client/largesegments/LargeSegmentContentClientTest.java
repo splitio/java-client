@@ -88,6 +88,28 @@ public class LargeSegmentContentClientTest {
         }
     }
 
+    /** Verifies temp-file cleanup never deletes caller-owned files or directories. */
+    @Test
+    public void tempFileRejectsNonEmptyDirectoryWithoutDeletingCallerContent() throws Exception {
+        byte[] content = bytes("content");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            Path directory = Files.createTempDirectory("large-segment-owned-content");
+            Path unrelated = directory.resolve("keep.txt");
+            Files.write(unrelated, content);
+
+            LargeSegmentContentResult result = client(server, apache).downloadToDirectory(
+                    file(server.url("/content").uri(), content, 0, hash(content)), () -> false, directory);
+
+            Assert.assertTrue(result instanceof LargeSegmentContentResult.Failure);
+            Assert.assertEquals("invalid_temp_directory", ((LargeSegmentContentResult.Failure) result).reason());
+            Assert.assertTrue(Files.exists(unrelated));
+            Files.deleteIfExists(unrelated);
+            Files.deleteIfExists(directory);
+            server.shutdown();
+        }
+    }
+
     /** Verifies failed temp-file verification removes the temporary directory. */
     @Test
     public void tempFileFailureCleansUpDirectory() throws Exception {
