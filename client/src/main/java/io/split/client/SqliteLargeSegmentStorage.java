@@ -46,6 +46,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -77,6 +78,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     private final boolean _preferSqliteArtifact;
     private final long _minFreeDiskBytes;
     private final WriteHooks _writeHooks;
+    private final ThreadFactory _threadFactory;
     private final ConcurrentHashMap<String, AtomicReference<Generation>> _segments = new ConcurrentHashMap<>();
     private final Set<String> _capacityLogSuppressions = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, String> _diskSpaceDiagnostics = new ConcurrentHashMap<>();
@@ -118,7 +120,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                               boolean preferSqliteArtifact, long minFreeDiskBytes) {
         this(rootSupplier, tokens, clock, verification, fullCheckInterval,
                 LargeSegmentsConfig.DEFAULT_FULL_CHECK_INTERVAL_MILLIS, preferSqliteArtifact, minFreeDiskBytes,
-                WriteHooks.NONE);
+                null, WriteHooks.NONE);
     }
 
     SqliteLargeSegmentStorage(Supplier<LocalLargeSegmentStorageRoot> rootSupplier, TokenSource tokens, Clock clock,
@@ -126,20 +128,21 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                               boolean preferSqliteArtifact, long minFreeDiskBytes, WriteHooks writeHooks) {
         this(rootSupplier, tokens, clock, verification, fullCheckInterval,
                 LargeSegmentsConfig.DEFAULT_FULL_CHECK_INTERVAL_MILLIS, preferSqliteArtifact, minFreeDiskBytes,
-                writeHooks);
+                null, writeHooks);
     }
 
     SqliteLargeSegmentStorage(Supplier<LocalLargeSegmentStorageRoot> rootSupplier, TokenSource tokens,
                               LargeSegmentsConfig.Verification verification, int fullCheckInterval,
-                              long fullCheckIntervalMillis, boolean preferSqliteArtifact, long minFreeDiskBytes) {
+                              long fullCheckIntervalMillis, boolean preferSqliteArtifact, long minFreeDiskBytes,
+                              ThreadFactory threadFactory) {
         this(rootSupplier, tokens, Clock.systemUTC(), verification, fullCheckInterval, fullCheckIntervalMillis,
-                preferSqliteArtifact, minFreeDiskBytes, WriteHooks.NONE);
+                preferSqliteArtifact, minFreeDiskBytes, threadFactory, WriteHooks.NONE);
     }
 
     SqliteLargeSegmentStorage(Supplier<LocalLargeSegmentStorageRoot> rootSupplier, TokenSource tokens, Clock clock,
                               LargeSegmentsConfig.Verification verification, int fullCheckInterval,
                               long fullCheckIntervalMillis, boolean preferSqliteArtifact, long minFreeDiskBytes,
-                              WriteHooks writeHooks) {
+                              ThreadFactory threadFactory, WriteHooks writeHooks) {
         _rootSupplier = rootSupplier;
         _tokens = tokens;
         _clock = clock;
@@ -149,6 +152,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         _preferSqliteArtifact = preferSqliteArtifact;
         _minFreeDiskBytes = minFreeDiskBytes;
         _writeHooks = writeHooks;
+        _threadFactory = threadFactory;
     }
 
     @Override
@@ -500,10 +504,12 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
             return true;
         }
         String error = null;
+        Throwable failure = null;
         try {
             error = validateArtifact(generation._path, generation._keyCount, true);
         } catch (IOException | SQLException | RuntimeException e) {
             error = e.getClass().getSimpleName();
+            failure = e;
         }
         synchronized (_writerLock) {
             if (_closed || _segments.get(name) != slot || slot.get() != generation) {
@@ -513,7 +519,11 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 generation._verifiedAt = _clock.millis();
                 return true;
             }
-            LOG.warn("Large segment {} full verification failed ({})", name, error);
+            if (failure != null) {
+                LOG.warn("Large segment {} full verification failed", name, failure);
+            } else {
+                LOG.warn("Large segment {} full verification failed ({})", name, error);
+            }
             markCorrupt(name, generation);
             return false;
         }
@@ -523,7 +533,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         if (_verification != LargeSegmentsConfig.Verification.FULL) {
             return;
         }
-        _verificationExecutor = SplitExecutorFactory.buildExecutorService(null,
+        _verificationExecutor = SplitExecutorFactory.buildExecutorService(_threadFactory,
                 "split-large-segment-sqlite-verifier");
         _verificationExecutor.execute(this::verificationLoop);
     }
@@ -538,7 +548,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 Thread.currentThread().interrupt();
                 return;
             } catch (RuntimeException e) {
-                LOG.warn("Large segment background verification failed ({})", e.getClass().getSimpleName());
+                LOG.warn("Large segment background verification failed", e);
                 try {
                     awaitVerificationWork();
                 } catch (InterruptedException interrupted) {
@@ -564,7 +574,11 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         for (Map.Entry<String, AtomicReference<Generation>> entry : _segments.entrySet()) {
             Generation generation = entry.getValue().get();
             if (generation != null && generation._state == State.VALID && !isFresh(generation)) {
-                ensureFresh(entry.getKey());
+                try {
+                    ensureFresh(entry.getKey());
+                } catch (RuntimeException e) {
+                    LOG.warn("Large segment {} background verification failed", entry.getKey(), e);
+                }
                 return true;
             }
         }

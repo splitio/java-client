@@ -138,6 +138,7 @@ public final class LargeSegmentsConfig {
         private int _fullCheckInterval = DEFAULT_FULL_CHECK_INTERVAL;
         private long _fullCheckIntervalMillis = DEFAULT_FULL_CHECK_INTERVAL_MILLIS;
         private boolean _fullCheckIntervalWarningIssued;
+        private boolean _fullCheckIntervalMillisWarningIssued;
         private boolean _preferSqliteArtifact = DEFAULT_PREFER_SQLITE_ARTIFACT;
         private long _minFreeDiskBytes = DEFAULT_MIN_FREE_DISK_BYTES;
         private boolean _minFreeDiskBytesWarningIssued;
@@ -249,10 +250,10 @@ public final class LargeSegmentsConfig {
                 _fullCheckInterval = DEFAULT_FULL_CHECK_INTERVAL;
             }
             if (_fullCheckIntervalMillis <= 0) {
-                if (!_fullCheckIntervalWarningIssued) {
+                if (!_fullCheckIntervalMillisWarningIssued) {
                     LOG.warn("largeSegments fullCheckIntervalMillis must be positive; using default {}",
                             DEFAULT_FULL_CHECK_INTERVAL_MILLIS);
-                    _fullCheckIntervalWarningIssued = true;
+                    _fullCheckIntervalMillisWarningIssued = true;
                 }
                 _fullCheckIntervalMillis = DEFAULT_FULL_CHECK_INTERVAL_MILLIS;
             }

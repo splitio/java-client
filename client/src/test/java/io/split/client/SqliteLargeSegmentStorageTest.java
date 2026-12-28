@@ -369,6 +369,7 @@ public class SqliteLargeSegmentStorageTest {
         _root.close();
 
         newStorage(LargeSegmentsConfig.Verification.QUICK, 10, true);
+        Assert.assertNotNull(_storage.commitToken("segment"));
         Assert.assertEquals(1, _root.readState(CLOCK).segments.size());
         Assert.assertTrue(Files.exists(_root.path().resolve("segments")
                 .resolve(LocalLargeSegmentStorageRoot.segmentDirectoryName("segment"))
@@ -511,6 +512,7 @@ public class SqliteLargeSegmentStorageTest {
         Files.write(orphanSegment.resolve("keys.sqlite"), new byte[] {1});
         Files.createDirectories(_root.path().resolve("tmp").resolve("abandoned"));
         reopenStorage(LargeSegmentsConfig.Verification.QUICK, 10, CLOCK, SqliteLargeSegmentStorage.WriteHooks.NONE);
+        Assert.assertNotNull(_storage.commitToken("segment"));
 
         Assert.assertTrue(_storage.contains("segment", "a").isMember());
         Assert.assertEquals(7, _storage.changeNumber("segment"));
@@ -538,6 +540,7 @@ public class SqliteLargeSegmentStorageTest {
         Files.write(generation.resolve("keys.sqlite"), new byte[] {1, 2, 3});
         Files.delete(missingGeneration.resolve("keys.sqlite"));
         reopenStorage(LargeSegmentsConfig.Verification.QUICK, 10, CLOCK, SqliteLargeSegmentStorage.WriteHooks.NONE);
+        Assert.assertNotNull(_storage.commitToken("segment"));
 
         Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY,
                 _storage.contains("segment", "a").state());
