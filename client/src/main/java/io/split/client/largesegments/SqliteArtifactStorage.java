@@ -22,7 +22,11 @@ public interface SqliteArtifactStorage {
         return true;
     }
 
-    /** Creates a temporary download directory owned by the SQLite storage root. */
+    /**
+     * Creates a temporary download directory owned by the SQLite storage root.
+     *
+     * @throws IOException if the temporary download directory cannot be created.
+     */
     default Path createDownloadDirectory(String name) throws IOException {
         throw new IOException("temporary_downloads_unsupported");
     }
