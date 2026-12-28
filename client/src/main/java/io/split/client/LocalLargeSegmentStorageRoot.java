@@ -274,9 +274,13 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
         }
         boolean moved = false;
         try {
-            moveWithRetry(tmp, target);
+            replaceWithRetry(tmp, target);
             moved = true;
-            forceDirectory(target.getParent());
+            try {
+                forceDirectory(target.getParent());
+            } catch (IOException | UnsupportedOperationException ignored) {
+                // Some platforms do not support opening a directory for fsync.
+            }
         } finally {
             if (!moved) {
                 Files.deleteIfExists(tmp);
@@ -284,10 +288,21 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
         }
     }
 
-    private static void moveWithRetry(Path tmp, Path target) throws IOException {
+    static void moveWithRetry(Path source, Path target) throws IOException {
+        moveWithRetry(source, target, false);
+    }
+
+    private static void replaceWithRetry(Path source, Path target) throws IOException {
+        moveWithRetry(source, target, true);
+    }
+
+    private static void moveWithRetry(Path source, Path target, boolean replace) throws IOException {
+        StandardCopyOption[] options = replace
+                ? new StandardCopyOption[] {StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE}
+                : new StandardCopyOption[] {StandardCopyOption.ATOMIC_MOVE};
         for (int attempt = 0; attempt < 5; attempt++) {
             try {
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                Files.move(source, target, options);
                 return;
             } catch (java.nio.file.AccessDeniedException e) {
                 if (attempt == 4) {
@@ -298,15 +313,13 @@ final class LocalLargeSegmentStorageRoot implements AutoCloseable {
         }
     }
 
-    private static void forceDirectory(Path directory) throws IOException {
+    static void forceDirectory(Path directory) throws IOException {
         try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
             channel.force(true);
-        } catch (IOException ignored) {
-            // Some platforms do not support opening a directory for fsync.
         }
     }
 
-    private static void sleep(long millis) throws IOException {
+    static void sleep(long millis) throws IOException {
         try {
             Thread.sleep(millis);
         } catch (InterruptedException e) {

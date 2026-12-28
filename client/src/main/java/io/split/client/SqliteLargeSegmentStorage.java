@@ -647,7 +647,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 finalDirectory = generationDirectory(start._name, targetCn, build);
                 Files.createDirectories(finalDirectory.getParent());
                 _writeHooks.beforeRename(temporaryDirectory, finalDirectory);
-                moveWithRetry(temporaryDirectory, finalDirectory);
+                LocalLargeSegmentStorageRoot.moveWithRetry(temporaryDirectory, finalDirectory);
                 moved = true;
                 _writeHooks.afterRename(finalDirectory);
                 forceDirectory(finalDirectory.getParent());
@@ -703,41 +703,13 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
     }
 
     private void forceDirectory(Path directory) throws IOException {
-        final FileChannel channel;
         try {
-            channel = FileChannel.open(directory, StandardOpenOption.READ);
+            LocalLargeSegmentStorageRoot.forceDirectory(directory);
         } catch (java.nio.file.AccessDeniedException | UnsupportedOperationException e) {
             if (!_directoryFsyncUnsupported) {
                 LOG.debug("Directory fsync is unsupported for SQLite storage; continuing without it");
                 _directoryFsyncUnsupported = true;
             }
-            return;
-        }
-        try (FileChannel ignored = channel) {
-            channel.force(true);
-        }
-    }
-
-    private static void moveWithRetry(Path source, Path target) throws IOException {
-        for (int attempt = 0; attempt < 5; attempt++) {
-            try {
-                Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
-                return;
-            } catch (java.nio.file.AccessDeniedException e) {
-                if (attempt == 4) {
-                    throw e;
-                }
-                sleep(50);
-            }
-        }
-    }
-
-    private static void sleep(long millis) throws IOException {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException(e);
         }
     }
 
@@ -1198,7 +1170,7 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
                 if (attempt == 4) {
                     throw e;
                 }
-                sleep(50);
+                LocalLargeSegmentStorageRoot.sleep(50);
             }
         }
     }
