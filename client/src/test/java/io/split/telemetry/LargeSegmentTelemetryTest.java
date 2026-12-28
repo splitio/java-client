@@ -4,6 +4,8 @@ import io.split.client.utils.Json;
 import io.split.storages.LargeSegmentProducerStorage;
 import io.split.storages.memory.InMemoryLargeSegmentStorage;
 import io.split.telemetry.domain.Config;
+import io.split.telemetry.domain.HTTPErrors;
+import io.split.telemetry.domain.HTTPLatencies;
 import io.split.telemetry.domain.Rates;
 import io.split.telemetry.domain.Stats;
 import io.split.telemetry.storage.InMemoryTelemetryStorage;
@@ -115,6 +117,18 @@ public class LargeSegmentTelemetryTest {
         }
 
         Assert.assertEquals(1, storage.getKeyCount());
+    }
+
+    /** Verifies null telemetry collections become empty snapshots instead of failures. */
+    @Test
+    public void nullTelemetryCollectionsAreSafe() {
+        HTTPErrors errors = new HTTPErrors();
+        errors.setLargeSegments(null);
+        HTTPLatencies latencies = new HTTPLatencies();
+        latencies.setLargeSegments(null);
+
+        Assert.assertTrue(errors.getLargeSegments().isEmpty());
+        Assert.assertTrue(latencies.getLargeSegments().isEmpty());
     }
 
     /** Verifies the config payload never carries segment identifiers. */

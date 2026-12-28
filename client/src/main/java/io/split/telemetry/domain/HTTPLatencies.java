@@ -98,7 +98,7 @@ public class HTTPLatencies {
 
     /** Sets large-segment latency buckets. */
     public void setLargeSegments(List<Long> _largeSegments) {
-        this._largeSegments = _largeSegments;
+        this._largeSegments = _largeSegments == null ? new ArrayList<>() : new ArrayList<>(_largeSegments);
     }
 
     public List<Long> getImpressionsCount() {

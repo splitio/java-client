@@ -98,7 +98,8 @@ public class HTTPErrors {
 
     /** Sets large-segment HTTP errors. */
     public void setLargeSegments(Map<Long, Long> _largeSegments) {
-        this._largeSegments = _largeSegments;
+        this._largeSegments = _largeSegments == null ? new ConcurrentHashMap<>()
+                : new ConcurrentHashMap<>(_largeSegments);
     }
 
     public Map<Long, Long> getImpressionsCount() {
