@@ -278,11 +278,11 @@ public final class LargeSegmentContentClient {
             paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
                 try {
                     Files.deleteIfExists(path);
-                } catch (IOException e) {
+                } catch (IOException | SecurityException e) {
                     LOG.warn("Unable to delete temporary large-segment content ({})", e.getClass().getSimpleName());
                 }
             });
-        } catch (IOException e) {
+        } catch (IOException | SecurityException e) {
             LOG.warn("Unable to inspect temporary large-segment content ({})", e.getClass().getSimpleName());
         }
     }
