@@ -568,8 +568,7 @@ public final class LargeSegmentSynchronizer {
         }
         if (rfd instanceof RfdResult.Failure) {
             RfdResult.Failure failure = (RfdResult.Failure) rfd;
-            Outcome outcome = isConfigurationFailure(failure.reason()) ? Outcome.terminal() : Outcome.retry(null);
-            return CompletableFuture.completedFuture(outcome
+            return CompletableFuture.completedFuture(Outcome.terminal()
                     .withDiagnostics("rfd", failure.reason(), failure.statusCode(), failure.cause()));
         }
         if (rfd instanceof RfdResult.InvalidDefinition) {
