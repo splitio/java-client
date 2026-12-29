@@ -13,11 +13,14 @@ import org.apache.hc.core5.http.HttpStatus;
 import org.apache.hc.core5.net.URIBuilder;
 
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.Objects;
 
 /** Internal v3 auth fetcher. Not for public use or extension. */
 public final class V3AuthTokenFetcher implements TokenSource.Fetcher {
     public static final String DEFAULT_V3_AUTH_ENDPOINT = "https://auth.split.io/api/v3/auth";
+    private static final String V2_AUTH_PATH = "/api/v2/auth";
+    private static final String V3_AUTH_PATH = "/api/v3/auth";
 
     private final SplitHttpClient _httpClient;
     private final URI _endpoint;
@@ -30,11 +33,26 @@ public final class V3AuthTokenFetcher implements TokenSource.Fetcher {
     public V3AuthTokenFetcher(SplitHttpClient httpClient, String configuredAuthServiceUrl,
                               TelemetryRuntimeProducer telemetry) {
         _httpClient = Objects.requireNonNull(httpClient, "httpClient");
-        String endpoint = SplitClientConfig.AUTH_ENDPOINT.equals(configuredAuthServiceUrl)
-                ? DEFAULT_V3_AUTH_ENDPOINT
-                : Objects.requireNonNull(configuredAuthServiceUrl, "configuredAuthServiceUrl");
-        _endpoint = URI.create(endpoint);
+        _endpoint = v3Endpoint(configuredAuthServiceUrl);
         _telemetry = telemetry;
+    }
+
+    private static URI v3Endpoint(String configuredAuthServiceUrl) {
+        if (SplitClientConfig.AUTH_ENDPOINT.equals(configuredAuthServiceUrl)) {
+            return URI.create(DEFAULT_V3_AUTH_ENDPOINT);
+        }
+        URI endpoint = URI.create(Objects.requireNonNull(configuredAuthServiceUrl, "configuredAuthServiceUrl"));
+        String path = endpoint.getPath();
+        if (path == null || !path.endsWith(V2_AUTH_PATH)) {
+            return endpoint;
+        }
+        try {
+            return new URIBuilder(endpoint)
+                    .setPath(path.substring(0, path.length() - V2_AUTH_PATH.length()) + V3_AUTH_PATH)
+                    .build();
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("Invalid v3 auth endpoint", e);
+        }
     }
 
     @Override
