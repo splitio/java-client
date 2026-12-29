@@ -633,14 +633,16 @@ public class LargeSegmentContentClientTest {
         TokenSource retryableTokens = Mockito.mock(TokenSource.class);
         Mockito.when(retryableTokens.current()).thenThrow(new AuthError("auth_unavailable", true));
         LargeSegmentContentResult.RetryableError retryable = (LargeSegmentContentResult.RetryableError)
-                new LargeSegmentContentClient(new LargeSegmentHttpClient(apache, retryableTokens)).download(file);
+                new LargeSegmentContentClient(new LargeSegmentHttpClient(apache, retryableTokens),
+                        URI.create("https://example.test")).download(file);
         Assert.assertEquals("auth_unavailable", retryable.reason());
         Assert.assertNotNull(retryable.cause());
 
         TokenSource terminalTokens = Mockito.mock(TokenSource.class);
         Mockito.when(terminalTokens.current()).thenThrow(new AuthError("auth_rejected", false));
         LargeSegmentContentResult.Failure terminal = (LargeSegmentContentResult.Failure)
-                new LargeSegmentContentClient(new LargeSegmentHttpClient(apache, terminalTokens)).download(file);
+                new LargeSegmentContentClient(new LargeSegmentHttpClient(apache, terminalTokens),
+                        URI.create("https://example.test")).download(file);
         Assert.assertEquals("auth_rejected", terminal.reason());
         Assert.assertNotNull(terminal.cause());
     }
@@ -808,7 +810,8 @@ public class LargeSegmentContentClientTest {
             String[] urls = {"/relative", "ftp://example.test/content", "https:///missing-host", "not a uri",
                     "https://example.test:65536/content", "http://example.test/content",
                     "https://example.test/{{SDK_URL}}/content", "{{SDK_URL}}", "{{SDK_URL}}content",
-                    "{{SDK_URL}}/a/{{SDK_URL}}/b", "{{SDK_URL}}/a/{{OTHER}}", "https://example.test/{{OTHER}}"};
+                    "{{SDK_URL}}/a/{{SDK_URL}}/b", "{{SDK_URL}}/a/{{OTHER}}", "https://example.test/{{OTHER}}",
+                    "{{SDK_URL}}/content"};
             for (String url : urls) {
                 LargeSegmentDefinitionV2.File invalid = file(URI.create("https://example.test/content"),
                         content, 0, hash(content));
