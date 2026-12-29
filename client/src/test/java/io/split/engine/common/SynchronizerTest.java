@@ -172,14 +172,14 @@ public class SynchronizerTest {
                 Assert.assertNotNull(request);
                 paths.add(request.getPath());
             }
-            Assert.assertEquals(2, Collections.frequency(paths, "/v2/largeSegmentDefinition/fromSplit"));
-            Assert.assertEquals(2, Collections.frequency(paths, "/v2/largeSegmentDefinition/fromRbs"));
+            Assert.assertEquals(2, Collections.frequency(paths, "/api/v2/largeSegmentRFD/fromSplit"));
+            Assert.assertEquals(2, Collections.frequency(paths, "/api/v2/largeSegmentRFD/fromRbs"));
 
             synchronizer.onLargeSegmentDefinitionUpdateError();
             RecordedRequest fallback = server.takeRequest(1, java.util.concurrent.TimeUnit.SECONDS);
             Assert.assertNotNull(fallback);
             paths.add(fallback.getPath());
-            Assert.assertTrue(fallback.getPath().startsWith("/v2/largeSegmentDefinition/"));
+            Assert.assertTrue(fallback.getPath().startsWith("/api/v2/largeSegmentRFD/"));
             Assert.assertEquals(5, paths.size());
 
             Mockito.when(_splitCacheProducer.getChangeNumber()).thenReturn(5L);
