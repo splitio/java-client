@@ -631,7 +631,7 @@ public final class LargeSegmentSynchronizer {
                             || adopted instanceof LargeSegmentProducerStorage.Error) {
                         fallbackReason = applyDiagnostics(adopted);
                     } else {
-                        return fromSnapshotApplyResult(slot, adopted);
+                        return fromSnapshotApplyResult(slot, adopted, "sqlite");
                     }
                 }
                 if (!isRunCurrent(slot, state._generation)) {
@@ -696,7 +696,7 @@ public final class LargeSegmentSynchronizer {
                 LOG.debug("Large segment {} delta could not be applied ({}); snapshot fallback remains available",
                         slot._name, applyDiagnostics(applyResult));
             }
-            return fromApplyResult(slot, applyResult);
+            return fromApplyResult(slot, applyResult, "delta");
         } finally {
             if (!applied) {
                 closeHops(slot._name, hops);
@@ -736,7 +736,16 @@ public final class LargeSegmentSynchronizer {
     }
 
     private Outcome fromApplyResult(Slot slot, LargeSegmentProducerStorage.ApplyResult result) {
+        return fromApplyResult(slot, result, null);
+    }
+
+    private Outcome fromApplyResult(Slot slot, LargeSegmentProducerStorage.ApplyResult result, String source) {
         if (result instanceof LargeSegmentProducerStorage.Committed) {
+            LargeSegmentProducerStorage.Committed committed = (LargeSegmentProducerStorage.Committed) result;
+            if (source != null) {
+                LOG.info("Large segment {} loaded at cn={} with {} keys from {}", slot._name,
+                        committed.changeNumber(), committed.keys(), source);
+            }
             return Outcome.success();
         }
         if (result instanceof LargeSegmentProducerStorage.CapacityExceeded) {
@@ -757,6 +766,10 @@ public final class LargeSegmentSynchronizer {
     }
 
     private Outcome fromSnapshotApplyResult(Slot slot, LargeSegmentProducerStorage.ApplyResult result) {
+        return fromSnapshotApplyResult(slot, result, "snapshot");
+    }
+
+    private Outcome fromSnapshotApplyResult(Slot slot, LargeSegmentProducerStorage.ApplyResult result, String source) {
         if (result instanceof LargeSegmentProducerStorage.Invalid) {
             return Outcome.retryFull(null).withDiagnostics("snapshot",
                     ((LargeSegmentProducerStorage.Invalid) result).reason(), null, null);
@@ -765,7 +778,7 @@ public final class LargeSegmentSynchronizer {
             LargeSegmentProducerStorage.Error error = (LargeSegmentProducerStorage.Error) result;
             return Outcome.retryFull(null).withDiagnostics("snapshot", error.reason(), null, error.cause());
         }
-        return fromApplyResult(slot, result);
+        return fromApplyResult(slot, result, source);
     }
 
     private Outcome fromContentResult(Slot slot, LargeSegmentContentResult result, boolean forceFullOnRetry) {
