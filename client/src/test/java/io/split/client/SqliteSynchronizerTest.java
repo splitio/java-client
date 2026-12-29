@@ -15,6 +15,7 @@ import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 import okio.Buffer;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.log4j.Level;
 import org.apache.log4j.Logger;
 import org.apache.log4j.SimpleLayout;
 import org.apache.log4j.WriterAppender;
@@ -77,7 +78,9 @@ public class SqliteSynchronizerTest {
         Logger logger = Logger.getLogger(LargeSegmentSynchronizer.class);
         StringWriter output = new StringWriter();
         WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        Level previousLevel = logger.getLevel();
         logger.addAppender(appender);
+        logger.setLevel(Level.INFO);
         try {
             Path sqlite = folder.newFile("valid.sqlite").toPath();
             createValidDatabase(sqlite);
@@ -89,6 +92,7 @@ public class SqliteSynchronizerTest {
             _synchronizer.onDefinitionsChanged(Collections.singleton("segment"));
 
             awaitMember();
+            awaitLog(output);
             Assert.assertEquals(2, _server.getRequestCount());
             Set<String> paths = requestPaths();
             Assert.assertTrue(paths.contains("/sqlite-artifact"));
@@ -97,6 +101,7 @@ public class SqliteSynchronizerTest {
                     "Large segment segment loaded at cn=1 with 1 keys from sqlite"));
         } finally {
             logger.removeAppender(appender);
+            logger.setLevel(previousLevel);
             appender.close();
         }
     }
@@ -308,6 +313,16 @@ public class SqliteSynchronizerTest {
         }
         Assert.assertEquals(LargeSegmentConsumerStorage.State.VALID,
                 _storage.contains("segment", "a").state());
+    }
+
+    private static void awaitLog(StringWriter output) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!output.toString().contains("Large segment segment loaded at cn=1 with 1 keys from sqlite")) {
+            if (System.nanoTime() >= deadline) {
+                Assert.fail("SQLite load was not logged");
+            }
+            Thread.sleep(10);
+        }
     }
 
     private Set<String> requestPaths() throws InterruptedException {
