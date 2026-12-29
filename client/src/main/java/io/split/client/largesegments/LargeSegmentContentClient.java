@@ -455,21 +455,8 @@ public final class LargeSegmentContentClient {
         if (!isAbsoluteHttp(target)) {
             throw new IllegalArgumentException("content URL is not an absolute HTTP URL");
         }
-        boolean authenticated = sdkURL != null && isSameOrigin(target, URI.create(sdkURL));
-        return new ResolvedTarget(target, authenticated);
-    }
-
-    private static boolean isSameOrigin(URI target, URI sdkURL) {
-        return target.getScheme().equalsIgnoreCase(sdkURL.getScheme())
-                && target.getHost().equalsIgnoreCase(sdkURL.getHost())
-                && effectivePort(target) == effectivePort(sdkURL);
-    }
-
-    private static int effectivePort(URI target) {
-        if (target.getPort() != -1) {
-            return target.getPort();
-        }
-        return "https".equalsIgnoreCase(target.getScheme()) ? 443 : 80;
+        // Presigned escape hatch (D19): absolute URLs are fetched as is, without credentials.
+        return new ResolvedTarget(target, false);
     }
 
     private static boolean isAbsoluteHttp(URI target) {
