@@ -59,7 +59,7 @@ public final class LargeSegmentContentClient {
     private final String _sdkURL;
 
     /** Creates a client for absolute content URLs; templates require the configured-root constructor. */
-    LargeSegmentContentClient(LargeSegmentHttpClient httpClient) {
+    public LargeSegmentContentClient(LargeSegmentHttpClient httpClient) {
         this(httpClient, null, Clock.systemUTC(), DEFAULT_MAX_CONTENT_BYTES);
     }
 
