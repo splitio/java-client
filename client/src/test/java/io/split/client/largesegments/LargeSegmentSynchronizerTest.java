@@ -147,10 +147,10 @@ public class LargeSegmentSynchronizerTest {
             fixture.server.setDispatcher(new Dispatcher() {
                 @Override
                 public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
-                    if (request.getPath().startsWith("/v2/largeSegmentDefinition/a")) {
+                    if (request.getPath().startsWith("/api/v2/largeSegmentRFD/a")) {
                         return new MockResponse().setBody(snapshotDefinition(fixture, 1, "/slow", 1));
                     }
-                    if (request.getPath().startsWith("/v2/largeSegmentDefinition/b")) {
+                    if (request.getPath().startsWith("/api/v2/largeSegmentRFD/b")) {
                         return new MockResponse().setResponseCode(304);
                     }
                     if ("/slow".equals(request.getPath())) {
@@ -459,7 +459,7 @@ public class LargeSegmentSynchronizerTest {
             fixture.server.setDispatcher(new Dispatcher() {
                 @Override
                 public MockResponse dispatch(RecordedRequest request) {
-                    if (request.getPath().startsWith("/v2/")) {
+                    if (request.getPath().startsWith("/api/v2/")) {
                         requestTimes.add(System.nanoTime());
                         if (requestTimes.size() <= 2) {
                             return new MockResponse().setResponseCode(500);
@@ -488,9 +488,9 @@ public class LargeSegmentSynchronizerTest {
             fixture.server.setDispatcher(new Dispatcher() {
                 @Override
                 public MockResponse dispatch(RecordedRequest request) {
-                    if (request.getPath().startsWith("/v2/largeSegmentDefinition/a")) {
+                    if (request.getPath().startsWith("/api/v2/largeSegmentRFD/a")) {
                         aRequests.incrementAndGet();
-                    } else if (request.getPath().startsWith("/v2/largeSegmentDefinition/b")) {
+                    } else if (request.getPath().startsWith("/api/v2/largeSegmentRFD/b")) {
                         bRequests.incrementAndGet();
                     }
                     return new MockResponse().setBody("{\"v\":2,\"t\":\"LS_EMPTY\",\"cn\":1}");
@@ -517,7 +517,7 @@ public class LargeSegmentSynchronizerTest {
             fixture.server.setDispatcher(new Dispatcher() {
                 @Override
                 public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
-                    if (request.getPath().startsWith("/v2/largeSegmentDefinition/c")) {
+                    if (request.getPath().startsWith("/api/v2/largeSegmentRFD/c")) {
                         cRequests.incrementAndGet();
                         return new MockResponse().setResponseCode(304);
                     }
@@ -543,7 +543,7 @@ public class LargeSegmentSynchronizerTest {
             fixture.server.setDispatcher(new Dispatcher() {
                 @Override
                 public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
-                    if (request.getPath().startsWith("/v2/largeSegmentDefinition/")) {
+                    if (request.getPath().startsWith("/api/v2/largeSegmentRFD/")) {
                         return new MockResponse().setBody(snapshotDefinition(fixture, 1, "/slow", 1));
                     }
                     contentStarted.countDown();
@@ -931,10 +931,10 @@ public class LargeSegmentSynchronizerTest {
                 @Override
                 public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
                     String path = request.getPath();
-                    if (path.startsWith("/v2/largeSegmentDefinition/d")) {
+                    if (path.startsWith("/api/v2/largeSegmentRFD/d")) {
                         return new MockResponse().setResponseCode(304);
                     }
-                    if (path.startsWith("/v2/largeSegmentDefinition/")) {
+                    if (path.startsWith("/api/v2/largeSegmentRFD/")) {
                         String name = path.substring(path.lastIndexOf('/') + 1).split("\\?")[0];
                         return new MockResponse().setBody(snapshotDefinition(fixture, 1, "/" + name, 1));
                     }
