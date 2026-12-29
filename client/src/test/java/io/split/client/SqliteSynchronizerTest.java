@@ -15,6 +15,9 @@ import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 import okio.Buffer;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.log4j.Logger;
+import org.apache.log4j.SimpleLayout;
+import org.apache.log4j.WriterAppender;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Rule;
@@ -24,6 +27,7 @@ import org.mockito.Mockito;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.StringWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -71,20 +75,31 @@ public class SqliteSynchronizerTest {
     /** Verifies a valid f=3 artifact is preferred over sn. */
     @Test
     public void validSqliteArtifactIsPreferred() throws Exception {
-        Path sqlite = folder.newFile("valid.sqlite").toPath();
-        createValidDatabase(sqlite);
-        newFixture(true);
-        _server.enqueue(new MockResponse().setBody(definition("/sqlite-artifact")));
-        _server.enqueue(new MockResponse().setBody(new Buffer().write(Files.readAllBytes(sqlite))));
-        _server.enqueue(new MockResponse().setBody("a\n"));
+        Logger logger = Logger.getLogger(LargeSegmentSynchronizer.class);
+        StringWriter output = new StringWriter();
+        WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        logger.addAppender(appender);
+        try {
+            Path sqlite = folder.newFile("valid.sqlite").toPath();
+            createValidDatabase(sqlite);
+            newFixture(true);
+            _server.enqueue(new MockResponse().setBody(definition("/sqlite-artifact")));
+            _server.enqueue(new MockResponse().setBody(new Buffer().write(Files.readAllBytes(sqlite))));
+            _server.enqueue(new MockResponse().setBody("a\n"));
 
-        _synchronizer.onDefinitionsChanged(Collections.singleton("segment"));
+            _synchronizer.onDefinitionsChanged(Collections.singleton("segment"));
 
-        awaitMember();
-        Assert.assertEquals(2, _server.getRequestCount());
-        Set<String> paths = requestPaths();
-        Assert.assertTrue(paths.contains("/sqlite-artifact"));
-        Assert.assertFalse(paths.contains("/text-snapshot"));
+            awaitMember();
+            Assert.assertEquals(2, _server.getRequestCount());
+            Set<String> paths = requestPaths();
+            Assert.assertTrue(paths.contains("/sqlite-artifact"));
+            Assert.assertFalse(paths.contains("/text-snapshot"));
+            Assert.assertTrue(output.toString().contains(
+                    "Large segment segment loaded at cn=1 with 1 keys from sqlite"));
+        } finally {
+            logger.removeAppender(appender);
+            appender.close();
+        }
     }
 
     /** Verifies an invalid artifact falls back to sn in the same sync. */
