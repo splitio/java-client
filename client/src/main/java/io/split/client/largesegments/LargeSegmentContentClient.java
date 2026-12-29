@@ -455,7 +455,21 @@ public final class LargeSegmentContentClient {
         if (!isAbsoluteHttp(target)) {
             throw new IllegalArgumentException("content URL is not an absolute HTTP URL");
         }
-        return new ResolvedTarget(target, false);
+        boolean authenticated = sdkURL != null && isSameOrigin(target, URI.create(sdkURL));
+        return new ResolvedTarget(target, authenticated);
+    }
+
+    private static boolean isSameOrigin(URI target, URI sdkURL) {
+        return target.getScheme().equalsIgnoreCase(sdkURL.getScheme())
+                && target.getHost().equalsIgnoreCase(sdkURL.getHost())
+                && effectivePort(target) == effectivePort(sdkURL);
+    }
+
+    private static int effectivePort(URI target) {
+        if (target.getPort() != -1) {
+            return target.getPort();
+        }
+        return "https".equalsIgnoreCase(target.getScheme()) ? 443 : 80;
     }
 
     private static boolean isAbsoluteHttp(URI target) {
