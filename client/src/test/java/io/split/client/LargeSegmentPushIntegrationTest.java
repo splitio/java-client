@@ -93,7 +93,7 @@ public class LargeSegmentPushIntegrationTest {
                 return new MockResponse().setBody("-1".equals(request.getRequestUrl().queryParameter("since"))
                         ? flagDefinition() : "{\"ff\":{\"d\":[],\"s\":1,\"t\":1},\"rbs\":{\"d\":[],\"s\":1,\"t\":1}}");
             }
-            if (path.startsWith("/v2/largeSegmentDefinition/vip")) {
+            if (path.startsWith("/api/v2/largeSegmentRFD/vip")) {
                 String since = request.getRequestUrl().queryParameter("since");
                 if (since == null) {
                     return new MockResponse().setBody(newDefinition(request, 1, "/content/v1", null));
