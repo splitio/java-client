@@ -85,7 +85,7 @@ public class LargeSegmentHttpClientTest {
     }
 
     @Test
-    public void unauthenticatedRequestOmitsBearerAndDoesNotUseTokenSource() throws Exception {
+    public void unauthenticatedRequestOmitsDecoratorCredentialsAndDoesNotUseTokenSource() throws Exception {
         try (MockWebServer server = new MockWebServer();
              CloseableHttpClient apache = rawApacheClient()) {
             server.start();
@@ -94,6 +94,8 @@ public class LargeSegmentHttpClientTest {
             RequestDecorator decorator = new RequestDecorator(context -> {
                 Map<String, List<String>> headers = new HashMap<>();
                 headers.put("X-Custom-Decorator", Collections.singletonList("gateway"));
+                headers.put("X-Api-Key", Collections.singletonList("secret"));
+                headers.put(HttpHeaders.COOKIE, Collections.singletonList("session=secret"));
                 headers.put(HttpHeaders.AUTHORIZATION, Collections.singletonList("Bearer wrong"));
                 return headers;
             });
@@ -104,7 +106,9 @@ public class LargeSegmentHttpClientTest {
             }
 
             RecordedRequest request = server.takeRequest();
-            Assert.assertEquals("gateway", request.getHeader("X-Custom-Decorator"));
+            Assert.assertNull(request.getHeader("X-Custom-Decorator"));
+            Assert.assertNull(request.getHeader("X-Api-Key"));
+            Assert.assertNull(request.getHeader(HttpHeaders.COOKIE));
             Assert.assertNull(request.getHeader(HttpHeaders.AUTHORIZATION));
             Mockito.verifyZeroInteractions(tokens);
             server.shutdown();
