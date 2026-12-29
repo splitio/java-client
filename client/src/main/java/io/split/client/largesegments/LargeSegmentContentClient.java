@@ -2,8 +2,10 @@ package io.split.client.largesegments;
 
 import com.google.common.net.InetAddresses;
 import io.split.auth.AuthError;
+import io.split.client.SplitClientConfig;
 import io.split.client.dtos.LargeSegmentDefinitionV2;
 import org.apache.hc.core5.http.HttpStatus;
+import org.apache.hc.core5.net.URIBuilder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -44,27 +46,49 @@ public final class LargeSegmentContentClient {
     private static final int COMPRESSION_NONE = 0;
     private static final int COMPRESSION_GZIP = 1;
     private static final long DEFAULT_MAX_CONTENT_BYTES = 128L * 1024 * 1024;
+    private static final String SDK_URL_PLACEHOLDER = "{{SDK_URL}}";
 
     private final LargeSegmentHttpClient _httpClient;
     private final Clock _clock;
     private final long _maxContentBytes;
+    private final String _sdkURL;
 
     /** Creates a client with the Phase 1 in-memory content limit; a missing HTTP client fails downloads. */
     public LargeSegmentContentClient(LargeSegmentHttpClient httpClient) {
-        this(httpClient, Clock.systemUTC(), DEFAULT_MAX_CONTENT_BYTES);
+        this(httpClient, URI.create(SplitClientConfig.SDK_ENDPOINT), Clock.systemUTC(), DEFAULT_MAX_CONTENT_BYTES);
+    }
+
+    /** Creates a client that resolves content templates against the configured SDK root. */
+    public LargeSegmentContentClient(LargeSegmentHttpClient httpClient, URI rootTarget) {
+        this(httpClient, rootTarget, Clock.systemUTC(), DEFAULT_MAX_CONTENT_BYTES);
     }
 
     LargeSegmentContentClient(LargeSegmentHttpClient httpClient, Clock clock) {
-        this(httpClient, clock, DEFAULT_MAX_CONTENT_BYTES);
+        this(httpClient, URI.create(SplitClientConfig.SDK_ENDPOINT), clock, DEFAULT_MAX_CONTENT_BYTES);
     }
 
     LargeSegmentContentClient(LargeSegmentHttpClient httpClient, Clock clock, long maxContentBytes) {
+        this(httpClient, URI.create(SplitClientConfig.SDK_ENDPOINT), clock, maxContentBytes);
+    }
+
+    private LargeSegmentContentClient(LargeSegmentHttpClient httpClient, URI rootTarget, Clock clock,
+                                      long maxContentBytes) {
         _httpClient = httpClient;
         _clock = Objects.requireNonNull(clock, "clock");
         if (maxContentBytes <= 0) {
             throw new IllegalArgumentException("maxContentBytes must be positive");
         }
         _maxContentBytes = maxContentBytes;
+        try {
+            URIBuilder sdkURL = new URIBuilder(Objects.requireNonNull(rootTarget, "rootTarget"));
+            List<String> pathSegments = new ArrayList<>(sdkURL.getPathSegments());
+            pathSegments.removeIf(String::isEmpty);
+            pathSegments.add("api");
+            sdkURL.setPathSegments(pathSegments);
+            _sdkURL = sdkURL.build().toString();
+        } catch (Exception e) {
+            throw new IllegalArgumentException("invalid SDK root", e);
+        }
     }
 
     /** Enforces declared sizes and applies the Phase 1 in-memory limit to every download. */
@@ -80,9 +104,11 @@ public final class LargeSegmentContentClient {
         if (cancelled == null || isCancelled(cancelled)) {
             return new LargeSegmentContentResult.Cancelled();
         }
+        final ResolvedTarget resolved;
         final URI target;
         try {
-            target = URI.create(file.url);
+            resolved = resolveTarget(file.url, _sdkURL);
+            target = resolved.uri;
             String scheme = target.getScheme();
             int port = target.getPort();
             boolean secureOrLoopback = "https".equalsIgnoreCase(scheme)
@@ -111,7 +137,7 @@ public final class LargeSegmentContentClient {
             return new LargeSegmentContentResult.Failure("http_client_missing", null, null);
         }
         long sizeLimit = sizePresent ? file.size : _maxContentBytes;
-        try (LargeSegmentHttpResponse response = _httpClient.get(target)) {
+        try (LargeSegmentHttpResponse response = _httpClient.get(target, resolved.authenticated)) {
             if (response.statusCode() != HttpStatus.SC_OK) {
                 return new LargeSegmentContentResult.Failure(
                         "http_" + response.statusCode(), response.statusCode(), null);
@@ -398,6 +424,47 @@ public final class LargeSegmentContentClient {
             streams.add(new ByteArrayInputStream(chunk));
         }
         return new SequenceInputStream(Collections.enumeration(streams));
+    }
+
+    private static ResolvedTarget resolveTarget(String template, String sdkURL) {
+        String placeholderPrefix = SDK_URL_PLACEHOLDER + "/";
+        if (template.startsWith(placeholderPrefix)) {
+            String rest = template.substring(placeholderPrefix.length());
+            if (rest.contains("{{")) {
+                throw new IllegalArgumentException("invalid large segment URL template");
+            }
+            String base = sdkURL;
+            while (base.endsWith("/")) {
+                base = base.substring(0, base.length() - 1);
+            }
+            if (!isAbsoluteHttp(URI.create(base))) {
+                throw new IllegalArgumentException("SDK URL is not an absolute HTTP URL");
+            }
+            return new ResolvedTarget(URI.create(base + "/" + rest), true);
+        }
+        if (template.contains("{{")) {
+            throw new IllegalArgumentException("invalid large segment URL template");
+        }
+        URI target = URI.create(template);
+        if (!isAbsoluteHttp(target)) {
+            throw new IllegalArgumentException("content URL is not an absolute HTTP URL");
+        }
+        return new ResolvedTarget(target, false);
+    }
+
+    private static boolean isAbsoluteHttp(URI target) {
+        return target.isAbsolute() && target.getHost() != null
+                && ("http".equalsIgnoreCase(target.getScheme()) || "https".equalsIgnoreCase(target.getScheme()));
+    }
+
+    private static final class ResolvedTarget {
+        private final URI uri;
+        private final boolean authenticated;
+
+        private ResolvedTarget(URI uri, boolean authenticated) {
+            this.uri = uri;
+            this.authenticated = authenticated;
+        }
     }
 
     private static boolean isLoopback(String host) {
