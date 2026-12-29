@@ -13,6 +13,7 @@ import okhttp3.mockwebserver.RecordedRequest;
 import okhttp3.mockwebserver.SocketPolicy;
 import okio.Buffer;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.core5.http.ContentType;
@@ -21,6 +22,7 @@ import org.apache.hc.core5.http.io.entity.InputStreamEntity;
 import org.apache.hc.core5.http.message.BasicClassicHttpResponse;
 import org.junit.Assert;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import java.io.ByteArrayInputStream;
@@ -94,6 +96,54 @@ public class LargeSegmentContentClientTest {
             RecordedRequest request = server.takeRequest();
             Assert.assertEquals("/proxy/api/largeSegments/snapshots/gz/segment/99", request.getPath());
             Assert.assertEquals("Bearer jwt", request.getHeader(HttpHeaders.AUTHORIZATION));
+            server.shutdown();
+        }
+    }
+
+    /** Verifies same-origin absolute URLs authenticate with default ports normalized. */
+    @Test
+    public void sameOriginAbsoluteUrlAuthenticatesWithDefaultPort() throws Exception {
+        byte[] content = bytes("content");
+        BasicClassicHttpResponse classic = new BasicClassicHttpResponse(200);
+        classic.setEntity(new InputStreamEntity(new ByteArrayInputStream(content), -1,
+                ContentType.APPLICATION_OCTET_STREAM));
+        CloseableHttpResponse response = CloseableHttpResponse.create(classic, (closeable, mode) -> { });
+        CloseableHttpClient apache = Mockito.mock(CloseableHttpClient.class);
+        Mockito.when(apache.execute(Mockito.anyObject())).thenReturn(response);
+        LargeSegmentContentClient client = new LargeSegmentContentClient(
+                new LargeSegmentHttpClient(apache, tokens()), URI.create("https://localhost"));
+
+        LargeSegmentContentResult.Success result = (LargeSegmentContentResult.Success) client.download(
+                file(URI.create("https://localhost:443/content"), content, 0, hash(content)));
+
+        Assert.assertNotNull(result);
+        ArgumentCaptor<HttpGet> request = ArgumentCaptor.forClass(HttpGet.class);
+        Mockito.verify(apache).execute(request.capture());
+        Assert.assertEquals("Bearer jwt", request.getValue().getFirstHeader(HttpHeaders.AUTHORIZATION).getValue());
+    }
+
+    /** Verifies absolute URLs authenticate only when scheme, host, and effective port all match. */
+    @Test
+    public void differentOriginsDoNotAuthenticate() throws Exception {
+        byte[] content = bytes("content");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            int port = server.getPort();
+            URI[] sdkRoots = {
+                    URI.create("https://127.0.0.1:" + port),
+                    URI.create("http://127.0.0.1:" + (port + 1)),
+                    URI.create("http://localhost:" + port)
+            };
+            String[] paths = {"/scheme", "/port", "/host"};
+            for (int i = 0; i < sdkRoots.length; i++) {
+                server.enqueue(new MockResponse().setResponseCode(200).setBody("content"));
+                LargeSegmentContentClient client = new LargeSegmentContentClient(
+                        new LargeSegmentHttpClient(apache, tokens()), sdkRoots[i]);
+                LargeSegmentContentResult.Success result = (LargeSegmentContentResult.Success) client.download(
+                        file(URI.create("http://127.0.0.1:" + port + paths[i]), content, 0, hash(content)));
+                Assert.assertNotNull(result);
+                Assert.assertNull(server.takeRequest().getHeader(HttpHeaders.AUTHORIZATION));
+            }
             server.shutdown();
         }
     }
@@ -559,9 +609,9 @@ public class LargeSegmentContentClientTest {
         }
     }
 
-    /** Verifies a second unauthorized response is terminal after token refresh. */
+    /** Verifies same-origin absolute URLs refresh once and retry after an unauthorized response. */
     @Test
-    public void secondUnauthorizedIsTerminalFailure() throws Exception {
+    public void sameOriginUnauthorizedRefreshesOnceAndRetries() throws Exception {
         byte[] content = bytes("content");
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
             server.start();
@@ -574,13 +624,15 @@ public class LargeSegmentContentClientTest {
             LargeSegmentContentClient client = new LargeSegmentContentClient(
                     new LargeSegmentHttpClient(apache, tokens), server.url("/").uri());
             LargeSegmentDefinitionV2.File file = file(server.url("/content").uri(), content, 0, hash(content));
-            file.url = "{{SDK_URL}}/content";
 
             LargeSegmentContentResult.Failure result = (LargeSegmentContentResult.Failure) client.download(file);
 
             Assert.assertEquals("http_401", result.reason());
             Assert.assertEquals(401, result.statusCode().intValue());
             Assert.assertNotNull(result.cause());
+            Assert.assertEquals("Bearer stale",
+                    server.takeRequest().getHeader(HttpHeaders.AUTHORIZATION));
+            Assert.assertEquals("Bearer new", server.takeRequest().getHeader(HttpHeaders.AUTHORIZATION));
             Assert.assertEquals(2, server.getRequestCount());
             server.shutdown();
         }
