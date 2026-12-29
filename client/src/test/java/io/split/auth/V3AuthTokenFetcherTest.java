@@ -50,8 +50,9 @@ public class V3AuthTokenFetcherTest {
         }
     }
 
+    /** Verifies legacy v2 auth paths become v3 while proxy-specific endpoints remain unchanged. */
     @Test
-    public void onlyDefaultV2EndpointMapsToV3AndCustomEndpointsStayVerbatim() throws Exception {
+    public void legacyV2EndpointsMapToV3AndCustomEndpointsStayVerbatim() throws Exception {
         try (SplitHttpClientImpl httpClient = SplitHttpClientImpl.create(
                 HttpClients.custom().disableAutomaticRetries().build(),
                 new RequestDecorator(null), "sdk-key", new SDKMetadata("java-test", "ip", "machine"))) {
@@ -59,8 +60,28 @@ public class V3AuthTokenFetcherTest {
             V3AuthTokenFetcher customV2 = new V3AuthTokenFetcher(httpClient, "https://auth.split-stage.io/api/v2/auth");
             V3AuthTokenFetcher custom = new V3AuthTokenFetcher(httpClient, "https://proxy.example/custom-auth");
             Assert.assertEquals(V3AuthTokenFetcher.DEFAULT_V3_AUTH_ENDPOINT, endpoint(defaults));
-            Assert.assertEquals("https://auth.split-stage.io/api/v2/auth", endpoint(customV2));
+            Assert.assertEquals("https://auth.split-stage.io/api/v3/auth", endpoint(customV2));
             Assert.assertEquals("https://proxy.example/custom-auth", endpoint(custom));
+        }
+    }
+
+    /** Verifies a v2 path is upgraded to v3 without losing its existing query parameters. */
+    @Test
+    public void v2EndpointIsUpgradedToV3WithExistingQuery() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("{\"token\":\"jwt-value\"}"));
+            String endpoint = server.url("/api/v2/auth?existing=yes").toString();
+            try (SplitHttpClientImpl httpClient = SplitHttpClientImpl.create(
+                    HttpClients.custom().disableAutomaticRetries().build(),
+                    new RequestDecorator(null), "sdk-key", new SDKMetadata("java-test", "ip", "machine"))) {
+                new V3AuthTokenFetcher(httpClient, endpoint).fetch();
+
+                RecordedRequest request = server.takeRequest();
+                Assert.assertEquals("/api/v3/auth?existing=yes&capabilities=sdk", request.getPath());
+            } finally {
+                server.shutdown();
+            }
         }
     }
 
