@@ -547,7 +547,7 @@ public final class LargeSegmentSynchronizer {
             }
             applied = true;
             return fromApplyResult(slot,
-                    _storage.applyDeltaChain(state._commitToken, slot._name, state._startCn, targetCn, hops));
+                    _storage.applyDeltaChain(state._commitToken, slot._name, state._startCn, targetCn, hops), "delta");
         } finally {
             if (!applied) {
                 closeHops(slot._name, hops);
@@ -556,7 +556,16 @@ public final class LargeSegmentSynchronizer {
     }
 
     private Outcome fromApplyResult(Slot slot, LargeSegmentProducerStorage.ApplyResult result) {
+        return fromApplyResult(slot, result, null);
+    }
+
+    private Outcome fromApplyResult(Slot slot, LargeSegmentProducerStorage.ApplyResult result, String source) {
         if (result instanceof LargeSegmentProducerStorage.Committed) {
+            LargeSegmentProducerStorage.Committed committed = (LargeSegmentProducerStorage.Committed) result;
+            if (source != null) {
+                LOG.info("Large segment {} loaded at cn={} with {} keys from {}", slot._name,
+                        committed.changeNumber(), committed.keys(), source);
+            }
             return Outcome.success();
         }
         if (result instanceof LargeSegmentProducerStorage.CapacityExceeded) {
@@ -585,7 +594,7 @@ public final class LargeSegmentSynchronizer {
             LargeSegmentProducerStorage.Error error = (LargeSegmentProducerStorage.Error) result;
             return Outcome.retryFull(null).withDiagnostics("snapshot", error.reason(), null, error.cause());
         }
-        return fromApplyResult(slot, result);
+        return fromApplyResult(slot, result, "snapshot");
     }
 
     private Outcome fromContentResult(Slot slot, LargeSegmentContentResult result, boolean forceFullOnRetry) {
