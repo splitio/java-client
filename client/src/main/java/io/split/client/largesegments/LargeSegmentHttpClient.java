@@ -40,10 +40,18 @@ public final class LargeSegmentHttpClient implements Closeable {
      * returns or throws. The caller owns and must close a returned response.
      */
     public LargeSegmentHttpResponse get(URI uri) throws IOException, AuthError {
+        return get(uri, true);
+    }
+
+    /** Executes a request with optional Bearer authentication and conditional token refresh. */
+    public LargeSegmentHttpResponse get(URI uri, boolean authenticated) throws IOException, AuthError {
+        if (!authenticated) {
+            return execute(uri, null, false);
+        }
         Grant grant = _tokenSource.current();
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
-                return execute(uri, grant);
+                return execute(uri, grant, true);
             } catch (LargeSegmentHttpException e) {
                 if (e.statusCode() != 401 || attempt == 1) {
                     throw e;
@@ -54,15 +62,20 @@ public final class LargeSegmentHttpClient implements Closeable {
         throw new IllegalStateException("unreachable");
     }
 
-    private LargeSegmentHttpResponse execute(URI uri, Grant grant) throws IOException {
+    private LargeSegmentHttpResponse execute(URI uri, Grant grant, boolean authenticated) throws IOException {
         HttpGet request = new HttpGet(uri);
         for (Map.Entry<String, List<String>> header : _requestDecorator
                 .decorateHeaders(new RequestContext(Collections.emptyMap())).headers().entrySet()) {
+            if (!authenticated && HttpHeaders.AUTHORIZATION.equalsIgnoreCase(header.getKey())) {
+                continue;
+            }
             for (String value : header.getValue()) {
                 request.addHeader(header.getKey(), value);
             }
         }
-        request.setHeader(HttpHeaders.AUTHORIZATION, "Bearer " + grant.jwt());
+        if (authenticated) {
+            request.setHeader(HttpHeaders.AUTHORIZATION, "Bearer " + grant.jwt());
+        }
         CloseableHttpResponse response = _httpClient.execute(request);
         int status = response.getCode();
         if (status >= 200 && status < 300) {
