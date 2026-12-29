@@ -2,7 +2,6 @@ package io.split.client.largesegments;
 
 import com.google.common.net.InetAddresses;
 import io.split.auth.AuthError;
-import io.split.client.SplitClientConfig;
 import io.split.client.dtos.LargeSegmentDefinitionV2;
 import org.apache.hc.core5.http.HttpStatus;
 import org.apache.hc.core5.net.URIBuilder;
@@ -59,9 +58,9 @@ public final class LargeSegmentContentClient {
     private final long _maxContentBytes;
     private final String _sdkURL;
 
-    /** Creates a client with the Phase 1 in-memory content limit; a missing HTTP client fails downloads. */
-    public LargeSegmentContentClient(LargeSegmentHttpClient httpClient) {
-        this(httpClient, URI.create(SplitClientConfig.SDK_ENDPOINT), Clock.systemUTC(), DEFAULT_MAX_CONTENT_BYTES);
+    /** Creates a client for absolute content URLs; templates require the configured-root constructor. */
+    LargeSegmentContentClient(LargeSegmentHttpClient httpClient) {
+        this(httpClient, null, Clock.systemUTC(), DEFAULT_MAX_CONTENT_BYTES);
     }
 
     /** Creates a client that resolves content templates against the configured SDK root. */
@@ -70,11 +69,11 @@ public final class LargeSegmentContentClient {
     }
 
     LargeSegmentContentClient(LargeSegmentHttpClient httpClient, Clock clock) {
-        this(httpClient, URI.create(SplitClientConfig.SDK_ENDPOINT), clock, DEFAULT_MAX_CONTENT_BYTES);
+        this(httpClient, null, clock, DEFAULT_MAX_CONTENT_BYTES);
     }
 
     LargeSegmentContentClient(LargeSegmentHttpClient httpClient, Clock clock, long maxContentBytes) {
-        this(httpClient, URI.create(SplitClientConfig.SDK_ENDPOINT), clock, maxContentBytes);
+        this(httpClient, null, clock, maxContentBytes);
     }
 
     private LargeSegmentContentClient(LargeSegmentHttpClient httpClient, URI rootTarget, Clock clock,
@@ -85,8 +84,12 @@ public final class LargeSegmentContentClient {
             throw new IllegalArgumentException("maxContentBytes must be positive");
         }
         _maxContentBytes = maxContentBytes;
+        if (rootTarget == null) {
+            _sdkURL = null;
+            return;
+        }
         try {
-            URIBuilder sdkURL = new URIBuilder(Objects.requireNonNull(rootTarget, "rootTarget"));
+            URIBuilder sdkURL = new URIBuilder(rootTarget);
             List<String> pathSegments = new ArrayList<>(sdkURL.getPathSegments());
             pathSegments.removeIf(String::isEmpty);
             pathSegments.add("api");
@@ -657,6 +660,9 @@ public final class LargeSegmentContentClient {
     private static ResolvedTarget resolveTarget(String template, String sdkURL) {
         String placeholderPrefix = SDK_URL_PLACEHOLDER + "/";
         if (template.startsWith(placeholderPrefix)) {
+            if (sdkURL == null) {
+                throw new IllegalArgumentException("SDK root is required for URL templates");
+            }
             String rest = template.substring(placeholderPrefix.length());
             if (rest.contains("{{")) {
                 throw new IllegalArgumentException("invalid large segment URL template");
