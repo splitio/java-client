@@ -192,6 +192,33 @@ public class LargeSegmentHttpClientTest {
     }
 
     @Test
+    public void unauthenticatedRequestOmitsBearerAndDoesNotUseTokenSource() throws Exception {
+        try (MockWebServer server = new MockWebServer();
+             CloseableHttpClient apache = rawApacheClient()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("ok"));
+            TokenSource tokens = Mockito.mock(TokenSource.class);
+            RequestDecorator decorator = new RequestDecorator(context -> {
+                Map<String, List<String>> headers = new HashMap<>();
+                headers.put("X-Custom-Decorator", Collections.singletonList("gateway"));
+                headers.put(HttpHeaders.AUTHORIZATION, Collections.singletonList("Bearer wrong"));
+                return headers;
+            });
+            LargeSegmentHttpClient client = new LargeSegmentHttpClient(apache, tokens, decorator);
+
+            try (LargeSegmentHttpResponse response = client.get(server.url("/presigned").uri(), false)) {
+                Assert.assertEquals(200, response.statusCode());
+            }
+
+            RecordedRequest request = server.takeRequest();
+            Assert.assertEquals("gateway", request.getHeader("X-Custom-Decorator"));
+            Assert.assertNull(request.getHeader(HttpHeaders.AUTHORIZATION));
+            Mockito.verifyZeroInteractions(tokens);
+            server.shutdown();
+        }
+    }
+
+    @Test
     public void firstUnauthorizedConditionallyRefreshesAndRetriesOnce() throws Exception {
         try (MockWebServer server = new MockWebServer();
              CloseableHttpClient apache = rawApacheClient()) {
