@@ -184,8 +184,30 @@ public class LargeSegmentContentClientTest {
             Assert.assertTrue(storage.contains("segment", "b").isMember());
             RecordedRequest request = server.takeRequest();
             Assert.assertEquals("/content/opaque?version=2", request.getPath());
-            Assert.assertEquals("Bearer jwt", request.getHeader(HttpHeaders.AUTHORIZATION));
+            Assert.assertNull(request.getHeader(HttpHeaders.AUTHORIZATION));
             Assert.assertNull(request.getHeader(HttpHeaders.CONTENT_ENCODING));
+            server.shutdown();
+        }
+    }
+
+    /** Verifies SDK URL templates resolve against the configured root and use Bearer authentication. */
+    @Test
+    public void sdkUrlTemplateResolvesAgainstConfiguredRoot() throws Exception {
+        byte[] content = bytes("content");
+        try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("content"));
+            LargeSegmentContentClient client = new LargeSegmentContentClient(
+                    new LargeSegmentHttpClient(apache, tokens()), server.url("/proxy/").uri());
+            LargeSegmentDefinitionV2.File file = file(server.url("/unused").uri(), content, 0, hash(content));
+            file.url = "{{SDK_URL}}/largeSegments/snapshots/gz/segment/99";
+
+            LargeSegmentContentResult.Success result = (LargeSegmentContentResult.Success) client.download(file);
+
+            Assert.assertNotNull(result);
+            RecordedRequest request = server.takeRequest();
+            Assert.assertEquals("/proxy/api/largeSegments/snapshots/gz/segment/99", request.getPath());
+            Assert.assertEquals("Bearer jwt", request.getHeader(HttpHeaders.AUTHORIZATION));
             server.shutdown();
         }
     }
@@ -797,10 +819,12 @@ public class LargeSegmentContentClientTest {
             Grant stale = new Grant("stale", 1000, null);
             Mockito.when(tokens.current()).thenReturn(stale);
             Mockito.when(tokens.refresh(stale)).thenReturn(new Grant("new", 2000, null));
-            LargeSegmentContentClient client = new LargeSegmentContentClient(new LargeSegmentHttpClient(apache, tokens));
+            LargeSegmentContentClient client = new LargeSegmentContentClient(
+                    new LargeSegmentHttpClient(apache, tokens), server.url("/").uri());
+            LargeSegmentDefinitionV2.File file = file(server.url("/content").uri(), content, 0, hash(content));
+            file.url = "{{SDK_URL}}/content";
 
-            LargeSegmentContentResult.Failure result = (LargeSegmentContentResult.Failure) client.download(
-                    file(server.url("/content").uri(), content, 0, hash(content)));
+            LargeSegmentContentResult.Failure result = (LargeSegmentContentResult.Failure) client.download(file);
 
             Assert.assertEquals("http_401", result.reason());
             Assert.assertEquals(401, result.statusCode().intValue());
@@ -816,6 +840,7 @@ public class LargeSegmentContentClientTest {
         byte[] content = bytes("content");
         LargeSegmentDefinitionV2.File file = file(URI.create("https://example.test/content"),
                 content, 0, hash(content));
+        file.url = "{{SDK_URL}}/content";
         CloseableHttpClient apache = Mockito.mock(CloseableHttpClient.class);
         TokenSource retryableTokens = Mockito.mock(TokenSource.class);
         Mockito.when(retryableTokens.current()).thenThrow(new AuthError("auth_unavailable", true));
@@ -993,7 +1018,9 @@ public class LargeSegmentContentClientTest {
             server.start();
             LargeSegmentContentClient client = client(server, apache);
             String[] urls = {"/relative", "ftp://example.test/content", "https:///missing-host", "not a uri",
-                    "https://example.test:65536/content", "http://example.test/content"};
+                    "https://example.test:65536/content", "http://example.test/content",
+                    "https://example.test/{{SDK_URL}}/content", "{{SDK_URL}}", "{{SDK_URL}}content",
+                    "{{SDK_URL}}/a/{{SDK_URL}}/b", "{{SDK_URL}}/a/{{OTHER}}", "https://example.test/{{OTHER}}"};
             for (String url : urls) {
                 LargeSegmentDefinitionV2.File invalid = file(URI.create("https://example.test/content"),
                         content, 0, hash(content));
