@@ -12,6 +12,8 @@ import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.HttpStatus;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -21,6 +23,8 @@ import java.util.List;
 import java.util.Map;
 
 public final class LargeSegmentHttpClient implements Closeable {
+    private static final Logger LOG = LoggerFactory.getLogger(LargeSegmentHttpClient.class);
+
     private final CloseableHttpClient _httpClient;
     private final TokenSource _tokenSource;
     private final RequestDecorator _requestDecorator;
@@ -96,6 +100,7 @@ public final class LargeSegmentHttpClient implements Closeable {
             throw e;
         }
         int status = response.getCode();
+        LOG.debug("Large segment request GET {} completed with status {}", sanitizedEndpoint(uri), status);
         if (status >= 200 && status < 300) {
             return new LargeSegmentHttpResponse(response, _telemetry, start);
         }
@@ -123,6 +128,14 @@ public final class LargeSegmentHttpClient implements Closeable {
 
     private void recordLatency(long start) {
         LargeSegmentTelemetry.latency(_telemetry, System.currentTimeMillis() - start);
+    }
+
+    private static String sanitizedEndpoint(URI uri) {
+        String endpoint = uri.getScheme() + "://" + uri.getHost();
+        if (uri.getPort() != -1) {
+            endpoint += ":" + uri.getPort();
+        }
+        return endpoint + uri.getRawPath();
     }
 
     @Override
