@@ -10,6 +10,7 @@ import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.log4j.Level;
 import org.apache.log4j.Logger;
 import org.apache.log4j.SimpleLayout;
 import org.apache.log4j.WriterAppender;
@@ -129,12 +130,16 @@ public class LargeSegmentSynchronizerTest {
         Logger logger = Logger.getLogger(LargeSegmentSynchronizer.class);
         StringWriter output = new StringWriter();
         WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        Level previousLevel = logger.getLevel();
         logger.addAppender(appender);
+        logger.setLevel(Level.INFO);
         try (Fixture fixture = new Fixture(10000)) {
             fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 5, "/snapshot5", 1)));
             fixture.server.enqueue(new MockResponse().setBody("a\n"));
             fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
             await(() -> fixture.storage.changeNumber("seg") == 5);
+            await(() -> output.toString().contains(
+                    "Large segment seg loaded at cn=5 with 1 keys from snapshot"));
 
             String log = output.toString();
             Assert.assertTrue(log.contains("Large segment seg loaded at cn=5 with 1 keys from snapshot"));
@@ -142,6 +147,7 @@ public class LargeSegmentSynchronizerTest {
             Assert.assertFalse(log.contains("jwt"));
         } finally {
             logger.removeAppender(appender);
+            logger.setLevel(previousLevel);
             appender.close();
         }
     }
