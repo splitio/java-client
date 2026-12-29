@@ -100,9 +100,9 @@ public class LargeSegmentContentClientTest {
         }
     }
 
-    /** Verifies same-origin absolute URLs authenticate with default ports normalized. */
+    /** Verifies same-origin absolute URLs use the unauthenticated presigned escape hatch. */
     @Test
-    public void sameOriginAbsoluteUrlAuthenticatesWithDefaultPort() throws Exception {
+    public void sameOriginAbsoluteUrlDoesNotAuthenticate() throws Exception {
         byte[] content = bytes("content");
         BasicClassicHttpResponse classic = new BasicClassicHttpResponse(200);
         classic.setEntity(new InputStreamEntity(new ByteArrayInputStream(content), -1,
@@ -119,10 +119,10 @@ public class LargeSegmentContentClientTest {
         Assert.assertNotNull(result);
         ArgumentCaptor<HttpGet> request = ArgumentCaptor.forClass(HttpGet.class);
         Mockito.verify(apache).execute(request.capture());
-        Assert.assertEquals("Bearer jwt", request.getValue().getFirstHeader(HttpHeaders.AUTHORIZATION).getValue());
+        Assert.assertNull(request.getValue().getFirstHeader(HttpHeaders.AUTHORIZATION));
     }
 
-    /** Verifies absolute URLs authenticate only when scheme, host, and effective port all match. */
+    /** Verifies absolute URLs never authenticate, regardless of origin. */
     @Test
     public void differentOriginsDoNotAuthenticate() throws Exception {
         byte[] content = bytes("content");
@@ -645,18 +645,14 @@ public class LargeSegmentContentClientTest {
         }
     }
 
-    /** Verifies same-origin absolute URLs refresh once and retry after an unauthorized response. */
+    /** Verifies absolute URLs neither authenticate nor refresh after an unauthorized response. */
     @Test
-    public void sameOriginUnauthorizedRefreshesOnceAndRetries() throws Exception {
+    public void absoluteUrlUnauthorizedDoesNotRefresh() throws Exception {
         byte[] content = bytes("content");
         try (MockWebServer server = new MockWebServer(); CloseableHttpClient apache = apache()) {
             server.start();
             server.enqueue(new MockResponse().setResponseCode(401));
-            server.enqueue(new MockResponse().setResponseCode(401));
             TokenSource tokens = Mockito.mock(TokenSource.class);
-            Grant stale = new Grant("stale", 1000, null);
-            Mockito.when(tokens.current()).thenReturn(stale);
-            Mockito.when(tokens.refresh(stale)).thenReturn(new Grant("new", 2000, null));
             LargeSegmentContentClient client = new LargeSegmentContentClient(
                     new LargeSegmentHttpClient(apache, tokens), server.url("/").uri());
             LargeSegmentDefinitionV2.File file = file(server.url("/content").uri(), content, 0, hash(content));
@@ -666,10 +662,9 @@ public class LargeSegmentContentClientTest {
             Assert.assertEquals("http_401", result.reason());
             Assert.assertEquals(401, result.statusCode().intValue());
             Assert.assertNotNull(result.cause());
-            Assert.assertEquals("Bearer stale",
-                    server.takeRequest().getHeader(HttpHeaders.AUTHORIZATION));
-            Assert.assertEquals("Bearer new", server.takeRequest().getHeader(HttpHeaders.AUTHORIZATION));
-            Assert.assertEquals(2, server.getRequestCount());
+            Assert.assertNull(server.takeRequest().getHeader(HttpHeaders.AUTHORIZATION));
+            Assert.assertEquals(1, server.getRequestCount());
+            Mockito.verifyZeroInteractions(tokens);
             server.shutdown();
         }
     }
