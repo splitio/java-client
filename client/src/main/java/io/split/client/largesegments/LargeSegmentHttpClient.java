@@ -78,16 +78,13 @@ public final class LargeSegmentHttpClient implements Closeable {
 
     private LargeSegmentHttpResponse execute(URI uri, Grant grant, boolean authenticated) throws IOException {
         HttpGet request = new HttpGet(uri);
-        for (Map.Entry<String, List<String>> header : _requestDecorator
-                .decorateHeaders(new RequestContext(Collections.emptyMap())).headers().entrySet()) {
-            if (!authenticated && HttpHeaders.AUTHORIZATION.equalsIgnoreCase(header.getKey())) {
-                continue;
-            }
-            for (String value : header.getValue()) {
-                request.addHeader(header.getKey(), value);
-            }
-        }
         if (authenticated) {
+            for (Map.Entry<String, List<String>> header : _requestDecorator
+                    .decorateHeaders(new RequestContext(Collections.emptyMap())).headers().entrySet()) {
+                for (String value : header.getValue()) {
+                    request.addHeader(header.getKey(), value);
+                }
+            }
             request.setHeader(HttpHeaders.AUTHORIZATION, "Bearer " + grant.jwt());
         }
         long start = System.currentTimeMillis();
