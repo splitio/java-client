@@ -125,6 +125,29 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Verifies a successful load logs name, change number, key count, and source once. */
+    @Test
+    public void successfulSnapshotLoadLogsCommitDetails() throws Exception {
+        Logger logger = Logger.getLogger(LargeSegmentSynchronizer.class);
+        StringWriter output = new StringWriter();
+        WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        logger.addAppender(appender);
+        try (Fixture fixture = new Fixture(10000)) {
+            fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 5, "/snapshot5", 1)));
+            fixture.server.enqueue(new MockResponse().setBody("a\n"));
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            await(() -> fixture.storage.changeNumber("seg") == 5);
+
+            String log = output.toString();
+            Assert.assertTrue(log.contains("Large segment seg loaded at cn=5 with 1 keys from snapshot"));
+            Assert.assertEquals(1, log.split("loaded at", -1).length - 1);
+            Assert.assertFalse(log.contains("jwt"));
+        } finally {
+            logger.removeAppender(appender);
+            appender.close();
+        }
+    }
+
     /** Covers emptyDefinitionCommitsEmptyState. */
     @Test
     public void emptyDefinitionCommitsEmptyState() throws Exception {
