@@ -277,7 +277,7 @@ public class SplitFactoryImpl implements SplitFactory {
             largeSegmentRfdClient = new LargeSegmentRfdClient(_rootTarget, largeSegmentHttpClient);
             largeSegmentSynchronizer = new LargeSegmentSynchronizer(_telemetryStorageProducer,
                     (LargeSegmentProducerStorage) largeSegmentStorage, largeSegmentRfdClient,
-                    new LargeSegmentContentClient(largeSegmentHttpClient), largeSegmentHttpClient,
+                    new LargeSegmentContentClient(largeSegmentHttpClient, _rootTarget), largeSegmentHttpClient,
                     config.largeSegments().maxConcurrentSyncs(), config.largeSegments().maxConcurrentFetches(),
                     TimeUnit.SECONDS.toMillis(config.featuresRefreshRate()), config.getThreadFactory());
         }
