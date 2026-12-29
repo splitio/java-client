@@ -31,11 +31,11 @@ public class LargeSegmentRfdClientTest {
             RfdResult.Success result = (RfdResult.Success) client.fetch("vip /%?# ü", 42L);
             Assert.assertEquals(42, result.definition().changeNumber);
             Assert.assertEquals(LargeSegmentDefinitionV2.TYPE_EMPTY, result.definition().type);
-            Assert.assertEquals("/v2/largeSegmentDefinition/vip%20%2F%25%3F%23%20%C3%BC?since=42",
+            Assert.assertEquals("/api/v2/largeSegmentRFD/vip%20%2F%25%3F%23%20%C3%BC?since=42",
                     server.takeRequest().getPath());
 
             Assert.assertTrue(client.fetch("plain") instanceof RfdResult.Success);
-            Assert.assertEquals("/v2/largeSegmentDefinition/plain", server.takeRequest().getPath());
+            Assert.assertEquals("/api/v2/largeSegmentRFD/plain", server.takeRequest().getPath());
             server.shutdown();
         }
     }

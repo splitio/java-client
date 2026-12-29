@@ -47,8 +47,9 @@ public final class LargeSegmentRfdClient {
             URIBuilder target = new URIBuilder(_rootTarget);
             List<String> pathSegments = new ArrayList<>(target.getPathSegments());
             pathSegments.removeIf(String::isEmpty);
+            pathSegments.add("api");
             pathSegments.add("v2");
-            pathSegments.add("largeSegmentDefinition");
+            pathSegments.add("largeSegmentRFD");
             pathSegments.add(segmentName);
             target.setPathSegments(pathSegments);
             if (since != null) {
