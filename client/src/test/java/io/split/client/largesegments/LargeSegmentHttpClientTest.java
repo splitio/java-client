@@ -8,6 +8,10 @@ import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 import okio.Buffer;
+import org.apache.log4j.Level;
+import org.apache.log4j.Logger;
+import org.apache.log4j.SimpleLayout;
+import org.apache.log4j.WriterAppender;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
@@ -20,6 +24,7 @@ import org.mockito.Mockito;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.StringWriter;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
@@ -55,6 +60,41 @@ public class LargeSegmentHttpClientTest {
             Assert.assertNull(request.getHeader("X-Custom-Decorator"));
             Assert.assertNull(request.getHeader(HttpHeaders.ACCEPT_ENCODING));
             server.shutdown();
+        }
+    }
+
+    @Test
+    public void debugLogOmitsQueryCredentialsAndHeaders() throws Exception {
+        Logger logger = Logger.getLogger(LargeSegmentHttpClient.class);
+        Level previousLevel = logger.getLevel();
+        StringWriter output = new StringWriter();
+        WriterAppender appender = new WriterAppender(new SimpleLayout(), output);
+        logger.addAppender(appender);
+        logger.setLevel(Level.DEBUG);
+        try (MockWebServer server = new MockWebServer();
+             CloseableHttpClient apache = rawApacheClient()) {
+            server.start();
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("ok"));
+            TokenSource tokens = Mockito.mock(TokenSource.class);
+            Mockito.when(tokens.current()).thenReturn(new Grant("jwt-one", 2000, null));
+            LargeSegmentHttpClient client = new LargeSegmentHttpClient(apache, tokens);
+
+            try (LargeSegmentHttpResponse response = client.get(server.url("/content?token=secret").uri())) {
+                Assert.assertEquals(200, response.statusCode());
+            }
+
+            String log = output.toString();
+            Assert.assertTrue(log.contains("GET http://"));
+            Assert.assertTrue(log.contains("/content"));
+            Assert.assertTrue(log.contains("200"));
+            Assert.assertFalse(log.contains("secret"));
+            Assert.assertFalse(log.contains("jwt-one"));
+            Assert.assertFalse(log.contains("Authorization"));
+            server.shutdown();
+        } finally {
+            logger.removeAppender(appender);
+            logger.setLevel(previousLevel);
+            appender.close();
         }
     }
 
