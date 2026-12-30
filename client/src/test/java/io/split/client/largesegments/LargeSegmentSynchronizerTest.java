@@ -206,6 +206,23 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Verifies producer-only storage uses its committed generation metadata for readiness. */
+    @Test
+    public void producerOnlyStorageCanSignalInitialReadiness() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            LargeSegmentProducerStorage storage = Mockito.mock(LargeSegmentProducerStorage.class);
+            Mockito.when(storage.segmentNames()).thenReturn(Collections.singleton("seg"));
+            Mockito.when(storage.changeNumber("seg")).thenReturn(1L);
+            LargeSegmentSynchronizer synchronizer = new LargeSegmentSynchronizer(storage,
+                    new LargeSegmentRfdClient(fixture.server.url("/").uri(), fixture.httpClient),
+                    new LargeSegmentContentClient(fixture.httpClient), fixture.httpClient,
+                    1, 1, 10000, Executors.defaultThreadFactory());
+            synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            Assert.assertTrue(synchronizer.waitUntilReady(0));
+            synchronizer.shutdown();
+        }
+    }
+
     /** Verifies later references never reset the one-time initial readiness signal. */
     @Test
     public void laterReferencesDoNotResetInitialReadiness() throws Exception {

@@ -260,11 +260,8 @@ public final class LargeSegmentSynchronizer {
         if (_initialReady.getCount() == 0) {
             return;
         }
-        if (!(_storage instanceof LargeSegmentConsumerStorage)) {
-            return;
-        }
-        LargeSegmentConsumerStorage storage = (LargeSegmentConsumerStorage) _storage;
-        if (storage.isEngineMissing()) {
+        if (_storage instanceof LargeSegmentConsumerStorage
+                && ((LargeSegmentConsumerStorage) _storage).isEngineMissing()) {
             _initialReady.countDown();
             return;
         }
@@ -272,13 +269,21 @@ public final class LargeSegmentSynchronizer {
             return;
         }
         for (String name : _references) {
-            LargeSegmentConsumerStorage.State state = storage.contains(name, null).state();
-            if (state != LargeSegmentConsumerStorage.State.VALID
-                    && state != LargeSegmentConsumerStorage.State.EMPTY) {
+            if (!isSegmentReady(name)) {
                 return;
             }
         }
         _initialReady.countDown();
+    }
+
+    private boolean isSegmentReady(String name) {
+        if (_storage instanceof LargeSegmentConsumerStorage) {
+            LargeSegmentConsumerStorage.State state = ((LargeSegmentConsumerStorage) _storage)
+                    .contains(name, null).state();
+            return state == LargeSegmentConsumerStorage.State.VALID
+                    || state == LargeSegmentConsumerStorage.State.EMPTY;
+        }
+        return _storage.changeNumber(name) >= 0 && _storage.segmentNames().contains(name);
     }
 
     private void evictIdleSlots() {
