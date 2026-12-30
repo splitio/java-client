@@ -76,11 +76,6 @@ public final class LocalhostSplitManager implements SplitManager {
     }
 
     @Override
-    public void blockUntilReady(boolean waitForLargeSegments) throws TimeoutException, InterruptedException {
-        // Localhost has no large segments and is always ready
-    }
-
-    @Override
     public SplitView split(String featureFlagName) {
         if (!_splitToTreatmentsMap.containsKey(featureFlagName)) {
             return null;

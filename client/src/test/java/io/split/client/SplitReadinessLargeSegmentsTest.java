@@ -112,6 +112,14 @@ public class SplitReadinessLargeSegmentsTest {
         }
     }
 
+    /** Verifies localhost inherits the interface overload without a class-specific implementation. */
+    @Test
+    public void localhostManagerInheritsReadinessOverload() throws Exception {
+        SplitManager manager = LocalhostSplitManager.of(Collections.emptyMap());
+        manager.blockUntilReady(false);
+        manager.blockUntilReady();
+    }
+
     private static SDKReadinessGates readyGates() {
         SDKReadinessGates gates = new SDKReadinessGates();
         gates.sdkInternalReady();
