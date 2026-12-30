@@ -3,6 +3,7 @@ package io.split.client.largesegments;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import io.split.client.dtos.LargeSegmentDefinitionV2;
 import io.split.engine.common.Backoff;
+import io.split.storages.LargeSegmentConsumerStorage;
 import io.split.storages.LargeSegmentProducerStorage;
 import io.split.telemetry.storage.TelemetryRuntimeProducer;
 import org.slf4j.Logger;
@@ -20,6 +21,7 @@ import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -58,6 +60,7 @@ public final class LargeSegmentSynchronizer {
     private final Object _lifecycleLock = new Object();
     private final AtomicBoolean _shutdown = new AtomicBoolean();
     private final AtomicBoolean _polling = new AtomicBoolean();
+    private final CountDownLatch _initialReady = new CountDownLatch(1);
     private Set<String> _references = Collections.emptySet();
     private boolean _referencesInitialized;
     private long _lastOversizeReferenceCount = -1;
@@ -180,6 +183,7 @@ public final class LargeSegmentSynchronizer {
         _pollingIntervalMs = intervalMs;
         if (_disabled) {
             LOG.warn("Large segment coordinator is disabled because required dependencies are missing");
+            _initialReady.countDown();
             _rfdExecutor = null;
             _syncExecutor = null;
             _pollExecutor = null;
@@ -240,7 +244,41 @@ public final class LargeSegmentSynchronizer {
                 trigger(name, UNKNOWN_TARGET_CN, false);
             }
             evictIdleSlots();
+            updateInitialReadiness();
         }
+    }
+
+    /**
+     * Waits for the initial referenced large segments to become valid or empty.
+     * Disabled coordinators and an initial empty reference set are ready immediately.
+     */
+    public boolean waitUntilReady(long milliseconds) throws InterruptedException {
+        return _initialReady.await(Math.max(0, milliseconds), TimeUnit.MILLISECONDS);
+    }
+
+    private void updateInitialReadiness() {
+        if (_initialReady.getCount() == 0) {
+            return;
+        }
+        if (!(_storage instanceof LargeSegmentConsumerStorage)) {
+            return;
+        }
+        LargeSegmentConsumerStorage storage = (LargeSegmentConsumerStorage) _storage;
+        if (storage.isEngineMissing()) {
+            _initialReady.countDown();
+            return;
+        }
+        if (!_referencesInitialized) {
+            return;
+        }
+        for (String name : _references) {
+            LargeSegmentConsumerStorage.State state = storage.contains(name, null).state();
+            if (state != LargeSegmentConsumerStorage.State.VALID
+                    && state != LargeSegmentConsumerStorage.State.EMPTY) {
+                return;
+            }
+        }
+        _initialReady.countDown();
     }
 
     private void evictIdleSlots() {
@@ -920,6 +958,16 @@ public final class LargeSegmentSynchronizer {
     }
 
     private void finish(Slot slot, Trigger trigger, long generation, Outcome outcome) {
+        try {
+            finishInternal(slot, trigger, generation, outcome);
+        } finally {
+            synchronized (_lifecycleLock) {
+                updateInitialReadiness();
+            }
+        }
+    }
+
+    private void finishInternal(Slot slot, Trigger trigger, long generation, Outcome outcome) {
         if (outcome._kind == OutcomeKind.STALE) {
             LOG.debug("Large segment {} changed while applying a generation; triggering a fresh sync", slot._name);
             synchronized (slot._lock) {

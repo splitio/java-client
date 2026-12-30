@@ -154,6 +154,79 @@ public class LargeSegmentSynchronizerTest {
         }
     }
 
+    /** Verifies an initial empty reference set is ready immediately. */
+    @Test
+    public void initialEmptyReferencesAreReadyImmediately() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            fixture.synchronizer.onDefinitionsChanged(Collections.emptySet());
+            Assert.assertTrue(fixture.synchronizer.waitUntilReady(0));
+        }
+    }
+
+    /** Verifies initial readiness follows a successful referenced-segment load. */
+    @Test
+    public void initialReferencedSegmentBecomesReadyAfterSuccessfulLoad() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            fixture.server.enqueue(new MockResponse().setBody(snapshotDefinition(fixture, 5, "/snapshot5", 1))
+                    .setBodyDelay(200, TimeUnit.MILLISECONDS));
+            fixture.server.enqueue(new MockResponse().setBody("a\n"));
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            Assert.assertFalse(fixture.synchronizer.waitUntilReady(0));
+            await(() -> largeSegmentsReady(fixture.synchronizer));
+            Assert.assertEquals(LargeSegmentConsumerStorage.State.VALID,
+                    fixture.storage.contains("seg", "a").state());
+        }
+    }
+
+    /** Verifies warm valid and empty stores satisfy initial readiness immediately. */
+    @Test
+    public void warmValidAndEmptyStoresAreReadyImmediately() throws Exception {
+        InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(2);
+        try (Fixture fixture = new Fixture(10000, storage)) {
+            storage.applySnapshot("valid", -1, 1, 1,
+                    new ByteArrayInputStream("a\n".getBytes(StandardCharsets.UTF_8)));
+            storage.setEmpty("empty", -1, 1);
+            fixture.synchronizer.onDefinitionsChanged(new HashSet<>(Arrays.asList("valid", "empty")));
+            Assert.assertTrue(fixture.synchronizer.waitUntilReady(0));
+        }
+    }
+
+    /** Verifies a missing storage engine has nothing to wait for. */
+    @Test
+    public void missingEngineIsReadyImmediately() throws Exception {
+        InMemoryLargeSegmentStorage storage = new InMemoryLargeSegmentStorage(1) {
+            @Override
+            public boolean isEngineMissing() {
+                return true;
+            }
+        };
+        try (Fixture fixture = new Fixture(10000, storage)) {
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            Assert.assertTrue(fixture.synchronizer.waitUntilReady(0));
+        }
+    }
+
+    /** Verifies later references never reset the one-time initial readiness signal. */
+    @Test
+    public void laterReferencesDoNotResetInitialReadiness() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            fixture.synchronizer.onDefinitionsChanged(Collections.emptySet());
+            Assert.assertTrue(fixture.synchronizer.waitUntilReady(0));
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("later"));
+            Assert.assertTrue(fixture.synchronizer.waitUntilReady(0));
+        }
+    }
+
+    /** Verifies synchronization failures keep the initial wait pending. */
+    @Test
+    public void failedInitialLoadDoesNotSignalReadiness() throws Exception {
+        try (Fixture fixture = new Fixture(10000)) {
+            fixture.server.enqueue(new MockResponse().setResponseCode(500));
+            fixture.synchronizer.onDefinitionsChanged(Collections.singleton("seg"));
+            Assert.assertFalse(fixture.synchronizer.waitUntilReady(50));
+        }
+    }
+
     /** Covers emptyDefinitionCommitsEmptyState. */
     @Test
     public void emptyDefinitionCommitsEmptyState() throws Exception {
@@ -1502,6 +1575,7 @@ public class LargeSegmentSynchronizerTest {
         coordinator.startPolling();
         coordinator.stopPolling();
         coordinator.shutdown();
+        Assert.assertTrue(largeSegmentsReady(coordinator));
     }
 
     /** Verifies large-segment push notifications update the aggregate SSE counter. */
@@ -1681,6 +1755,15 @@ public class LargeSegmentSynchronizerTest {
             release.countDown();
             closer.shutdownNow();
             fixture.close();
+        }
+    }
+
+    private static boolean largeSegmentsReady(LargeSegmentSynchronizer synchronizer) {
+        try {
+            return synchronizer.waitUntilReady(0);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 

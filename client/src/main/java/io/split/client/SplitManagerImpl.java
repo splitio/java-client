@@ -4,6 +4,7 @@ import com.google.common.base.Preconditions;
 import io.split.client.api.SplitView;
 import io.split.client.lifecycle.SdkEventsNotifier;
 import io.split.client.lifecycle.SdkInternalEvent;
+import io.split.client.largesegments.LargeSegmentSynchronizer;
 import io.split.engine.SDKReadinessGates;
 import io.split.engine.experiments.ParsedSplit;
 import io.split.inputValidation.SplitNameValidator;
@@ -31,6 +32,7 @@ public class SplitManagerImpl implements SplitManager {
     private final SdkEventsNotifier _notifier;
     private final SDKReadinessGates _gates;
     private final TelemetryConfigProducer _telemetryConfigProducer;
+    private final LargeSegmentSynchronizer _largeSegmentSynchronizer;
 
 
     public SplitManagerImpl(SplitCacheConsumer splitCacheConsumer,
@@ -45,11 +47,21 @@ public class SplitManagerImpl implements SplitManager {
                             SDKReadinessGates gates,
                             TelemetryConfigProducer telemetryConfigProducer,
                             SdkEventsNotifier notifier) {
+        this(splitCacheConsumer, config, gates, telemetryConfigProducer, notifier, null);
+    }
+
+    public SplitManagerImpl(SplitCacheConsumer splitCacheConsumer,
+                            SplitClientConfig config,
+                            SDKReadinessGates gates,
+                            TelemetryConfigProducer telemetryConfigProducer,
+                            SdkEventsNotifier notifier,
+                            LargeSegmentSynchronizer largeSegmentSynchronizer) {
         _notifier = Preconditions.checkNotNull(notifier);
         _config = Preconditions.checkNotNull(config);
         _splitCacheConsumer = Preconditions.checkNotNull(splitCacheConsumer);
         _gates = Preconditions.checkNotNull(gates);
         _telemetryConfigProducer = telemetryConfigProducer;
+        _largeSegmentSynchronizer = largeSegmentSynchronizer;
     }
 
     @Override
@@ -103,13 +115,25 @@ public class SplitManagerImpl implements SplitManager {
 
     @Override
     public void blockUntilReady() throws TimeoutException, InterruptedException {
+        blockUntilReady(true);
+    }
+
+    @Override
+    public void blockUntilReady(boolean waitForLargeSegments) throws TimeoutException, InterruptedException {
         if (_config.blockUntilReady() <= 0) {
             throw new IllegalArgumentException("setBlockUntilReadyTimeout must be positive but in config was: " + _config.blockUntilReady());
         }
-        if (!_gates.waitUntilInternalReady(_config.blockUntilReady())) {
-            _telemetryConfigProducer.recordBURTimeout();
-            _notifier.notify(SdkInternalEvent.SDK_READY_TIMEOUT_REACHED, null);
-            throw new TimeoutException("SDK was not ready in " + _config.blockUntilReady()+ " milliseconds");
+        SdkReadiness.Result result = SdkReadiness.await(_gates, _largeSegmentSynchronizer,
+                _config.blockUntilReady(), waitForLargeSegments);
+        if (result == SdkReadiness.Result.READY) {
+            return;
         }
+        _telemetryConfigProducer.recordBURTimeout();
+        _notifier.notify(SdkInternalEvent.SDK_READY_TIMEOUT_REACHED, null);
+        if (result == SdkReadiness.Result.LARGE_SEGMENTS_TIMED_OUT) {
+            throw new LargeSegmentsTimeoutException(
+                    "Large segments were not ready in " + _config.blockUntilReady() + " milliseconds");
+        }
+        throw new TimeoutException("SDK was not ready in " + _config.blockUntilReady()+ " milliseconds");
     }
 }

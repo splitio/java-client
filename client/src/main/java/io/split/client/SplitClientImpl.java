@@ -12,6 +12,7 @@ import io.split.client.lifecycle.SdkEventsManager;
 import io.split.client.lifecycle.SdkInternalEvent;
 import io.split.client.impressions.ImpressionsManager;
 import io.split.client.interceptors.FlagSetsFilter;
+import io.split.client.largesegments.LargeSegmentSynchronizer;
 import io.split.engine.SDKReadinessGates;
 import io.split.engine.evaluator.Evaluator;
 import io.split.engine.evaluator.EvaluatorImp;
@@ -68,6 +69,7 @@ public final class SplitClientImpl implements SplitClient {
     private final TelemetryConfigProducer _telemetryConfigProducer;
     private final FlagSetsFilter _flagSetsFilter;
     private final FallbackTreatmentCalculator _fallbackTreatmentCalculator;
+    private final LargeSegmentSynchronizer _largeSegmentSynchronizer;
 
     public SplitClientImpl(SplitFactory container,
                            SplitCacheConsumer splitCacheConsumer,
@@ -97,6 +99,24 @@ public final class SplitClientImpl implements SplitClient {
                            FlagSetsFilter flagSetsFilter,
                            FallbackTreatmentCalculator fallbackTreatmentCalculator,
                            SdkEventsManager eventsManager) {
+        this(container, splitCacheConsumer, impressionManager, eventsStorageProducer, config, gates, evaluator,
+                telemetryEvaluationProducer, telemetryConfigProducer, flagSetsFilter, fallbackTreatmentCalculator,
+                eventsManager, null);
+    }
+
+    public SplitClientImpl(SplitFactory container,
+                           SplitCacheConsumer splitCacheConsumer,
+                           ImpressionsManager impressionManager,
+                           EventsStorageProducer eventsStorageProducer,
+                           SplitClientConfig config,
+                           SDKReadinessGates gates,
+                           Evaluator evaluator,
+                           TelemetryEvaluationProducer telemetryEvaluationProducer,
+                           TelemetryConfigProducer telemetryConfigProducer,
+                           FlagSetsFilter flagSetsFilter,
+                           FallbackTreatmentCalculator fallbackTreatmentCalculator,
+                           SdkEventsManager eventsManager,
+                           LargeSegmentSynchronizer largeSegmentSynchronizer) {
         _container = container;
         _eventsManager = eventsManager;
         _splitCacheConsumer = checkNotNull(splitCacheConsumer);
@@ -109,6 +129,7 @@ public final class SplitClientImpl implements SplitClient {
         _telemetryConfigProducer = checkNotNull(telemetryConfigProducer);
         _flagSetsFilter = flagSetsFilter;
         _fallbackTreatmentCalculator = fallbackTreatmentCalculator;
+        _largeSegmentSynchronizer = largeSegmentSynchronizer;
     }
 
     @Override
@@ -455,13 +476,24 @@ public final class SplitClientImpl implements SplitClient {
 
     @Override
     public void blockUntilReady() throws TimeoutException, InterruptedException {
+        blockUntilReady(true);
+    }
+
+    @Override
+    public void blockUntilReady(boolean waitForLargeSegments) throws TimeoutException, InterruptedException {
         long startTime = System.currentTimeMillis();
         if (_config.blockUntilReady() <= 0) {
             throw new IllegalArgumentException("setBlockUntilReadyTimeout must be positive but in config was: " + _config.blockUntilReady());
         }
-        if (!_gates.waitUntilInternalReady(_config.blockUntilReady())) {
+        SdkReadiness.Result result = SdkReadiness.await(_gates, _largeSegmentSynchronizer,
+                _config.blockUntilReady(), waitForLargeSegments);
+        if (result != SdkReadiness.Result.READY) {
             if (_eventsManager != null) {
                 _eventsManager.notifyInternalEvent(SdkInternalEvent.SDK_READY_TIMEOUT_REACHED, null);
+            }
+            if (result == SdkReadiness.Result.LARGE_SEGMENTS_TIMED_OUT) {
+                throw new LargeSegmentsTimeoutException(
+                        "Large segments were not ready in " + _config.blockUntilReady() + " milliseconds");
             }
             throw new TimeoutException("SDK was not ready in " + _config.blockUntilReady() + " milliseconds");
         }

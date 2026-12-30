@@ -1071,4 +1071,18 @@ public interface SplitClient {
      * <p>
      */
     void blockUntilReady() throws TimeoutException, InterruptedException;
+
+    /**
+     * Blocks until feature flags and, optionally, the initially referenced large segments are ready.
+     * The configured timeout is one shared budget for both. The no-argument form waits for large segments.
+     * Large segments that are disabled or have no initial references are ready immediately.
+     *
+     * @param waitForLargeSegments whether to wait for all initially referenced large segments to be valid or empty
+     * @throws LargeSegmentsTimeoutException if flags become ready but large segments exhaust the shared timeout
+     * @throws TimeoutException if feature flags do not become ready within the configured timeout
+     * @throws InterruptedException if the wait is interrupted
+     */
+    default void blockUntilReady(boolean waitForLargeSegments) throws TimeoutException, InterruptedException {
+        blockUntilReady();
+    }
 }

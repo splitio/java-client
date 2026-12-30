@@ -357,11 +357,13 @@ public class SplitFactoryImpl implements SplitFactory {
                 _telemetryStorageProducer, // TelemetryConfiguration instance
                 flagSetsFilter,
                 fallbackTreatmentCalculatorImp,
-                _eventsManager
+                _eventsManager,
+                _largeSegmentSynchronizer
         );
 
         // SplitManager
-        _manager = new SplitManagerImpl(splitCache, config, _gates, _telemetryStorageProducer, notifier);
+        _manager = new SplitManagerImpl(splitCache, config, _gates, _telemetryStorageProducer, notifier,
+                _largeSegmentSynchronizer);
 
         // SyncManager
         SplitTasks splitTasks = SplitTasks.build(_splitSynchronizationTask, _segmentSynchronizationTaskImp,
