@@ -275,6 +275,10 @@ public class SqliteSynchronizerTest {
 
         Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY, result.state());
         Assert.assertFalse(_storage.isEngineMissing());
+        Assert.assertTrue(_storage.isDisabled());
+        startSynchronizer(tokens);
+        _synchronizer.onDefinitionsChanged(Collections.singleton("segment"));
+        Assert.assertTrue(_synchronizer.waitUntilReady(0));
     }
 
     /** Verifies a held lock disables only the contending storage instance. */
@@ -292,6 +296,18 @@ public class SqliteSynchronizerTest {
             LargeSegmentConsumerStorage.LookupResult result = contender.contains("segment", "a");
             Assert.assertEquals(LargeSegmentConsumerStorage.State.NOT_READY, result.state());
             Assert.assertFalse(contender.isEngineMissing());
+            Assert.assertTrue(contender.isDisabled());
+            LargeSegmentHttpClient http = new LargeSegmentHttpClient(HttpClients.custom()
+                    .disableAutomaticRetries().disableContentCompression().disableRedirectHandling().build(), tokens);
+            LargeSegmentSynchronizer readiness = new LargeSegmentSynchronizer(contender,
+                    new LargeSegmentRfdClient(_server.url("/").uri(), http), new LargeSegmentContentClient(http), http,
+                    1, 1, 10000, Executors.defaultThreadFactory());
+            try {
+                readiness.onDefinitionsChanged(Collections.singleton("segment"));
+                Assert.assertTrue(readiness.waitUntilReady(0));
+            } finally {
+                readiness.shutdown();
+            }
         } finally {
             contender.close();
             contending.close();
@@ -462,6 +478,18 @@ public class SqliteSynchronizerTest {
                 LargeSegmentsConfig.Verification.QUICK, 10, true);
         Assert.assertTrue(_storage.contains("segment", "a").isMember());
         Assert.assertEquals(1, _storage.changeNumber("segment"));
+    }
+
+    private void startSynchronizer(TokenSource tokens) throws Exception {
+        if (_server == null) {
+            _server = new MockWebServer();
+            _server.start();
+        }
+        LargeSegmentHttpClient http = new LargeSegmentHttpClient(HttpClients.custom()
+                .disableAutomaticRetries().disableContentCompression().disableRedirectHandling().build(), tokens);
+        _synchronizer = new LargeSegmentSynchronizer(_storage,
+                new LargeSegmentRfdClient(_server.url("/").uri(), http), new LargeSegmentContentClient(http), http,
+                1, 1, 10000, Executors.defaultThreadFactory());
     }
 
     private void newFixture(boolean preferArtifact) throws Exception {

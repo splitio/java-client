@@ -261,7 +261,7 @@ public final class LargeSegmentSynchronizer {
             return;
         }
         if (_storage instanceof LargeSegmentConsumerStorage
-                && ((LargeSegmentConsumerStorage) _storage).isEngineMissing()) {
+                && ((LargeSegmentConsumerStorage) _storage).isDisabled()) {
             _initialReady.countDown();
             return;
         }
@@ -278,9 +278,12 @@ public final class LargeSegmentSynchronizer {
 
     private boolean isSegmentReady(String name) {
         if (_storage instanceof LargeSegmentConsumerStorage) {
-            LargeSegmentConsumerStorage.State state = ((LargeSegmentConsumerStorage) _storage)
-                    .contains(name, null).state();
-            return state == LargeSegmentConsumerStorage.State.VALID
+            LargeSegmentConsumerStorage storage = (LargeSegmentConsumerStorage) _storage;
+            if (storage.isDisabled()) {
+                return true;
+            }
+            LargeSegmentConsumerStorage.State state = storage.contains(name, null).state();
+            return storage.isDisabled() || state == LargeSegmentConsumerStorage.State.VALID
                     || state == LargeSegmentConsumerStorage.State.EMPTY;
         }
         return _storage.changeNumber(name) >= 0 && _storage.segmentNames().contains(name);

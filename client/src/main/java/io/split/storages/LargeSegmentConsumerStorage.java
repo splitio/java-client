@@ -39,6 +39,11 @@ public interface LargeSegmentConsumerStorage {
         return false;
     }
 
+    /** Returns whether large segments are disabled and have no initial load to await. */
+    default boolean isDisabled() {
+        return isEngineMissing();
+    }
+
     /** Returns the aggregate number of held large segments for telemetry. */
     default long getSegmentCount() {
         return 0;

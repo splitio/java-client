@@ -710,6 +710,11 @@ final class SqliteLargeSegmentStorage implements LargeSegmentConsumerStorage, La
         return _engineMissing;
     }
 
+    @Override
+    public boolean isDisabled() {
+        return isEngineMissing() || (_root != null && !_root.isEnabled());
+    }
+
     private boolean ensureInitialized() {
         if (_initialized && !_closed) {
             return true;
